@@ -1,13 +1,14 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段在数据 batch 之后加入 Token Embedding 和 Position Embedding。
-本项目明确跳过 Bigram 基线；后续会在同一个文件中继续加入 Attention。
+当前阶段在 Embedding 之后加入一个单头因果 Attention。
+本项目明确跳过 Bigram 基线；后续会在同一个文件中扩展为多头 Attention。
 """
 
 from pathlib import Path
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 # -----------------------------------------------------------------------------
@@ -22,6 +23,9 @@ BLOCK_SIZE = 32
 
 # 每个字符位置进入 Transformer 后，用 64 个数字表示。
 N_EMBD = 64
+
+# 最终模型有 4 个 head；当前先单独实现其中一个 16 维 head。
+HEAD_SIZE = 16
 
 # 固定随机种子，方便重复运行时得到相同的随机 batch。
 torch.manual_seed(1337)
@@ -150,7 +154,63 @@ def get_batch(split):
 
 
 # -----------------------------------------------------------------------------
-# 6. 最终 GPT-like 模型的起点：Token Embedding + Position Embedding
+# 6. 一个最小的单头因果 Attention
+# -----------------------------------------------------------------------------
+
+class Head(nn.Module):
+    """让每个位置按内容选择性读取自己和前文。"""
+
+    def __init__(self, head_size):
+        super().__init__()
+
+        # 三个可训练线性层都读取 64 维 x，但各自产生一张 16 维卡片。
+        # Query/Key 决定“读取谁”，Value 提供“实际取回什么”。
+        self.key = nn.Linear(N_EMBD, head_size, bias=False)
+        self.query = nn.Linear(N_EMBD, head_size, bias=False)
+        self.value = nn.Linear(N_EMBD, head_size, bias=False)
+
+        # tril 是固定的因果许可表，不参与训练。register_buffer 会让它随
+        # 模型一起移动到 CPU/GPU，但不会把它登记成可训练参数。
+        self.register_buffer(
+            "tril",
+            torch.tril(torch.ones(BLOCK_SIZE, BLOCK_SIZE)),
+        )
+
+    def forward(self, x):
+        """输入 (B,T,64)，输出这个 head 的 (B,T,16) 上下文表示。"""
+
+        # x.shape[1] 是 T：这一包序列包含多少个字符位置。
+        sequence_length = x.shape[1]
+
+        # 同一套 W_K/W_Q/W_V 会应用于全部 batch、全部位置。
+        key = self.key(x)      # (B,T,64) → (B,T,16)
+        query = self.query(x)  # (B,T,64) → (B,T,16)
+        value = self.value(x)  # (B,T,64) → (B,T,16)
+
+        # transpose(-2,-1) 交换 K 的最后两维，一次算出所有 Q·K 分数。
+        # (B,T,16) @ (B,16,T) → (B,T,T)
+        attention_weights = query @ key.transpose(-2, -1)
+
+        # 按 Q/K 的内部维度缩放，避免点积过大；shape 不变。
+        attention_weights = attention_weights * key.shape[-1] ** -0.5
+
+        # 每一行只能读取当前位置及其左侧；未来格先写成 -∞。
+        attention_weights = attention_weights.masked_fill(
+            self.tril[:sequence_length, :sequence_length] == 0,
+            float("-inf"),
+        )
+
+        # dim=-1：每个 Query 位置单独沿所有 Key 位置分配读取比例。
+        attention_weights = F.softmax(attention_weights, dim=-1)
+
+        # (B,T,T) @ (B,T,16) → (B,T,16)
+        output = attention_weights @ value
+
+        return output
+
+
+# -----------------------------------------------------------------------------
+# 7. 最终 GPT-like 模型：Embedding → 单头 Attention
 # -----------------------------------------------------------------------------
 
 # class 在这里定义“模型蓝图”；括号中的 nn.Module 是它继承的 PyTorch 父类。
@@ -172,11 +232,15 @@ class GPTLanguageModel(nn.Module):
         # W_P：(32,64)。每个位置编号查出一个 64 维 Position 向量。
         self.position_embedding_table = nn.Embedding(BLOCK_SIZE, N_EMBD)
 
+        # 当前只接入一个 16 维 head；下一阶段再扩展为四个独立 head。
+        self.attention_head = Head(HEAD_SIZE)
+
     def forward(self, idx, targets=None):
         """把字符 ID 变成同时包含字符与位置信息的向量。"""
 
         # idx 的 shape 是 (B,T)；每个格子仍只是一个字符 ID。
-        batch_size, sequence_length = idx.shape
+        # idx.shape[1] 是 T；这里不额外创建当前用不到的 B 变量。
+        sequence_length = idx.shape[1]
 
         if sequence_length > BLOCK_SIZE:
             raise ValueError(
@@ -196,12 +260,17 @@ class GPTLanguageModel(nn.Module):
         # (B,T,64) + (T,64) → (B,T,64)
         x = token_embedding + position_embedding
 
-        # targets 当前不参与 Embedding；加入 loss 时才会使用。
-        return x
+        # 一个 head 让每个位置读取允许看到的前文。
+        # (B,T,64) → (B,T,16)
+        attention_output = self.attention_head(x)
+
+        # targets 当前不参与 Embedding 或 Attention；加入 loss 时才会使用。
+        # 暂时同时返回 x 和单头输出，方便检查两个关键 shape。
+        return x, attention_output
 
 
 # -----------------------------------------------------------------------------
-# 7. 当前检查点：确认 (B,T) 字符 ID 已变成 (B,T,64) 位置向量
+# 8. 当前检查点：确认单头 Attention 输出 (B,T,16)
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -211,7 +280,7 @@ if __name__ == "__main__":
     model = model.to(DEVICE)
 
     # 调用 model(...) 会自动进入 GPTLanguageModel.forward(...)。
-    x = model(xb, yb)
+    x, attention_output = model(xb, yb)
 
     print("device:", DEVICE)
     print("文本字符数:", len(text))
@@ -219,8 +288,9 @@ if __name__ == "__main__":
     print("xb.shape:", xb.shape)
     print("yb.shape:", yb.shape)
     print("Embedding 后 x.shape:", x.shape)
+    print("单头 Attention 输出 shape:", attention_output.shape)
     print("第 0 包 xb 的前 8 个 ID:", xb[0, :8].tolist())
     print("第 0 包 yb 的前 8 个 ID:", yb[0, :8].tolist())
 
-    # 当前停止线：这里已有两张 Embedding 表，但还没有 Attention、loss 或优化器。
-    # 下一步会把 x 送入最终模型的 Attention，不加入 Bigram 查表模型。
+    # 当前停止线：这里只完成一个 16 维 head，还没有多头、loss 或优化器。
+    # 下一步会创建四个独立 head，并把四份输出拼回 64 维。

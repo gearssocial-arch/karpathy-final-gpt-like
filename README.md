@@ -11,7 +11,7 @@
 
 ## 当前检查点
 
-当前已实现数据准备与最终模型的两张 Embedding 表：
+当前已实现数据准备、两张 Embedding 表和一个单头因果 Attention：
 
 ```text
 Tiny Shakespeare 原始文本
@@ -23,9 +23,12 @@ Tiny Shakespeare 原始文本
 → Token Embedding: (B,T) → (B,T,64)
 → Position Embedding: (T) → (T,64)
 → x = token_embedding + position_embedding: (B,T,64)
+→ Q/K/V: (B,T,64) → (B,T,16)
+→ QKᵀ + causal mask + Softmax: (B,T,T)
+→ attention_weights @ V: (B,T,16)
 ```
 
-此版本尚未加入 Attention、MLP、loss 或训练循环。这是刻意保留的可运行检查点；`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。
+此版本尚未加入多头 Attention、MLP、loss 或训练循环。这是刻意保留的可运行检查点；`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。
 
 ## 快速开始
 
@@ -41,15 +44,16 @@ python prepare_data.py
 python train.py
 ```
 
-成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、`x:(16,32,64)`，以及部分 token ID。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、`x:(16,32,64)`、单头输出 `(16,32,16)`，以及部分 token ID。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
 
 ## 代码路线
 
 1. 读取文本、分词和构造 `(B,T)` 训练批次（已完成）。
-2. Token Embedding + Position Embedding，得到 `(B,T,64)`（当前）。
-3. `Head`、`MultiHeadAttention`、`FeedForward` 与 `Block`（下一步）。
-4. `lm_head`、交叉熵 loss、AdamW 训练和 train/validation 评估。
-5. 因果采样生成字符文本。
+2. Token Embedding + Position Embedding，得到 `(B,T,64)`（已完成）。
+3. 单个因果 `Head`，得到 `(B,T,16)`（当前）。
+4. `MultiHeadAttention`、`FeedForward` 与 `Block`（下一步）。
+5. `lm_head`、交叉熵 loss、AdamW 训练和 train/validation 评估。
+6. 因果采样生成字符文本。
 
 ## 给教师查看的方式
 
