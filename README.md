@@ -39,6 +39,8 @@ Tiny Shakespeare 原始文本
 → Linear + Dropout: (B,T,256) → (B,T,64)
 ```
 
+这里的 `4 * n_embd = 256` 表示 MLP 特意扩大的中间工作空间，与前面的“四个 Attention head”不是一回事。第一层的 `W_up:(256,64)` 为每个位置产生 256 个中间分数；ReLU 提供非线性；第二层的 `W_down:(64,256)` 再把这些响应组合成一张 64 维更新向量。两层 `Linear` 都只处理最后一维，因此不会让不同位置在 MLP 内互相读取。
+
 代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 只负责创建四个独立 Head、拼接并投影，`FeedForward` 只做逐位置 MLP，`GPTLanguageModel` 只负责按顺序连接模块。
 
 此版本尚未加入残差连接、LayerNorm、Block、loss 或训练循环。这是刻意保留的可运行检查点；下一阶段组成 Block 时，才会把 Attention 和 FeedForward 按最终架构正确地放进两条残差支路。`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。

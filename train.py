@@ -303,18 +303,32 @@ class FeedForward(nn.Module):
     """逐位置 MLP：(B,T,64) → (B,T,256) → (B,T,64)。"""
 
     def __init__(self, n_embd):
+        # 这里传入的 n_embd=64，是每个位置向量内部有多少个数字。
+        # super().__init__() 先初始化父类，下面的 Linear 才会被登记为可训练层。
         super().__init__()
 
-        # Sequential 表示按这里写出的顺序依次执行四个模块。
+        # Sequential 只是把下面四步按书写顺序串起来；它不会增加新机制。
         self.net = nn.Sequential(
-            nn.Linear(n_embd, 4 * n_embd),  # 64 → 256
+            # 对每个 x[b,t,:] 单独做 64 → 256。
+            # 4*n_embd=256 是 MLP 的中间宽度，与“四个 Attention head”无关。
+            # 这一层包含 W_up:(256,64) 和 b_up:(256,)，产生 256 个原始分数。
+            nn.Linear(n_embd, 4 * n_embd),
+
+            # 对 256 个分数逐项处理：负数变 0，正数保持不变。
+            # 没有这一步，两层 Linear 可以合并，MLP 会失去非线性加工能力。
             nn.ReLU(),
-            nn.Linear(4 * n_embd, n_embd),  # 256 → 64
+
+            # 对每个位置单独做 256 → 64。
+            # W_down:(64,256) 把中间响应组合成一张 64 维更新向量。
+            nn.Linear(4 * n_embd, n_embd),
+
+            # Dropout 位于完成版源码的这里；当前 dropout=0.0，所以不会丢弃数值。
             nn.Dropout(dropout),
         )
 
     def forward(self, x):
-        # Linear 只处理最后一维；B 与 T 都不会被合并或互相读取。
+        # 输入 x 是 (B,T,64)。Linear 只处理最后一维；B 与 T 保持不变，
+        # 因此不同 batch、不同位置不会在 FeedForward 内互相读取。
         return self.net(x)
 
 
