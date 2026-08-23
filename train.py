@@ -1,7 +1,7 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段已从四个 Block 走到 logits，并能用 targets 计算交叉熵 loss。
-本项目明确跳过 Bigram 基线；后续才会加入 AdamW 优化器与训练循环。
+当前阶段已从四个 Block 走到 loss，并完成一次 AdamW 参数更新。
+本项目明确跳过 Bigram 基线；后续才会扩展为多轮训练与评估循环。
 """
 
 from pathlib import Path
