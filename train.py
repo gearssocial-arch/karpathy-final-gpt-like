@@ -43,8 +43,13 @@ dropout = 0.0
 learning_rate = 1e-3
 
 # 当前教学检查点只训练 5 轮，保证普通 CPU 可以较快运行。
-# 课程完成版使用 5000 轮；后续加入评估分支时再切换到完整训练配置。
+# 课程完成版使用 5000 轮；这里暂不设为默认值，避免普通 CPU 长时间运行。
 max_iters = 5
+
+# 当前每 2 轮评估一次；每次分别抽 2 个 train batch 和 2 个 val batch。
+# 课程完成版会使用更大的间隔和更多评估 batch，使平均值更加稳定。
+eval_interval = 2
+eval_iters = 2
 
 # 固定随机种子，方便重复运行时得到相同的随机 batch。
 torch.manual_seed(1337)
@@ -482,7 +487,40 @@ class GPTLanguageModel(nn.Module):
 
 
 # -----------------------------------------------------------------------------
-# 12. 当前检查点：把一次参数更新扩展成短训练循环
+# 12. 评估：只测量 train/val 平均 loss，不更新参数
+# -----------------------------------------------------------------------------
+
+@torch.no_grad()
+def estimate_loss(model):
+    """分别估计训练集与验证集的平均 loss。"""
+
+    # no_grad 让本函数不建立反向传播计算图；这里不会调用 backward 或 step。
+    # eval() 关闭训练专用行为，例如 Dropout；当前 dropout=0.0，但结构仍应保留。
+    model.eval()
+    average_losses = {}
+
+    # split 依次取字符串 "train" 和 "val"，分别从两段数据中抽题。
+    for split in ["train", "val"]:
+        # 先准备 eval_iters 个空位，保存每个随机 batch 的标量 loss。
+        losses = torch.zeros(eval_iters)
+
+        for evaluation_step in range(eval_iters):
+            xb, yb = get_batch(split)
+            _, loss = model(xb, yb)
+
+            # loss.item() 把 0 维张量取成普通数字，存入当前空位。
+            losses[evaluation_step] = loss.item()
+
+        # 多个随机 batch 取平均，比只看一个 batch 的波动更小。
+        average_losses[split] = losses.mean().item()
+
+    # 评估完成后恢复训练模式，后面的训练循环才能继续正常更新。
+    model.train()
+    return average_losses
+
+
+# -----------------------------------------------------------------------------
+# 13. 当前检查点：短训练循环 + 定期 train/val 评估
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -503,6 +541,16 @@ if __name__ == "__main__":
     print("训练轮数:", max_iters)
 
     for iteration in range(max_iters):
+        # 在第 0、2、4 轮更新前评估当前参数；最后一轮也保证会评估一次。
+        # estimate_loss 只测量，不会清梯度、反向传播或修改参数。
+        if iteration % eval_interval == 0 or iteration == max_iters - 1:
+            average_losses = estimate_loss(model)
+            print(
+                f"evaluation at iteration {iteration}: "
+                f"train loss {average_losses['train']:.4f}, "
+                f"val loss {average_losses['val']:.4f}"
+            )
+
         # 每一轮重新随机抽一批题；模型因此会逐步看到不同文本片段。
         xb, yb = get_batch("train")
 
@@ -528,4 +576,4 @@ if __name__ == "__main__":
     print("最后一轮 yb.shape:", yb.shape)
     print("最后一轮 logits.shape:", logits.shape)
 
-    # 当前停止线：已完成多轮训练，但还没有 train/validation 评估分支。
+    # 当前停止线：训练与评估已接通，但还没有根据 logits 生成新字符。

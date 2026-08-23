@@ -11,7 +11,7 @@
 
 ## 当前检查点
 
-当前已完成完整前向传播、交叉熵 loss 和一个 5 轮 AdamW 短训练循环：
+当前已完成完整前向传播、交叉熵 loss、5 轮短训练和 train/validation 平均 loss 评估：
 
 ```text
 Tiny Shakespeare 原始文本
@@ -64,6 +64,11 @@ Tiny Shakespeare 原始文本
 → 每一轮重新 get_batch("train")
 → 使用更新后的当前参数重新计算 loss
 → 重复 zero_grad → backward → step，共 5 轮
+
+[定期评估]
+→ model.eval() + torch.no_grad()
+→ 分别抽取多个 train/val batch，只计算 loss
+→ 各自取平均后恢复 model.train()
 ```
 
 `Pre-LayerNorm` 表示每个子模块先接收经过数值整理的输入；残差主路仍保留未经该子模块覆盖的旧 `x`。Attention 和 FeedForward 产生的都是 `(B,T,64)` 更新量，因此可以与旧 `x` 对应位置、对应维度逐项相加。第一条残差完成后的新 `x`，才会继续进入第二次 LayerNorm 和 FeedForward。
@@ -72,7 +77,7 @@ Tiny Shakespeare 原始文本
 
 代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 负责四头拼接与投影，`FeedForward` 只做逐位置 MLP，`Block` 负责两次 LayerNorm 和两条残差连接，`GPTLanguageModel` 负责连接 Embedding、四个 Block、`ln_f` 与 `lm_head`。
 
-此版本尚未加入 train/validation 评估或生成。为了让普通 CPU 可以较快运行，当前 `max_iters=5`；课程完成版的 5000 轮配置将在评估分支加入后恢复。这是运行规模差异，不改变每轮训练机制。
+此版本尚未加入生成。为了让普通 CPU 可以较快运行，当前使用 `max_iters=5`、`eval_interval=2`、`eval_iters=2`；课程完成版使用 5000 轮和更充分的评估配置。这是运行规模差异，不改变训练或评估机制。
 
 ## 快速开始
 
@@ -88,12 +93,12 @@ python prepare_data.py
 python train.py
 ```
 
-成功运行后会依次打印 5 轮 loss，以及最后一轮的 `xb/yb:(16,32)` 和 `logits:(16,32,65)`。每轮都会重新抽取 batch，所以短程 loss 不要求严格逐轮下降。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+成功运行后会打印 5 轮训练 loss，并在第 0、2、4 轮更新前打印平均 train/val loss。每次平均目前只使用 2 个随机 batch，主要用于验证评估流程；短程数值不用于判断模型已经泛化。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
 
 ## 与主控笔记的对齐规则
 
 - 代码以当前主控笔记为学习入口，核心变量、运算顺序和 shape 表达保持一致，例如 `B,T = idx.shape`、`B,T,C = x.shape`、`tok_emb/pos_emb` 与 `k/q/wei/v/out`。
-- 为了让初学阶段可以逐行解释，代码会保留少量教学展开，例如普通循环版 `encode/decode/get_batch`、显式的 `position_ids`、相互分开的 Embedding 与 Attention 模块，以及不覆盖原三维 `logits` 的 `logits_for_loss`。
+- 为了让初学阶段可以逐行解释，代码会保留少量教学展开，例如普通循环版 `encode/decode/get_batch`、显式的 `position_ids`、相互分开的 Embedding 与 Attention 模块、不覆盖原三维 `logits` 的 `logits_for_loss`，以及显式接收模型对象的 `estimate_loss(model)`。
 - 数据下载和缺失文件提示属于可复现工程所需的补充，不改变课程模型机制。
 - 如果笔记与课程最终源码发生冲突，先明确记录冲突并核实机制，再同步修正笔记与代码，不让两边暗中分叉。
 
@@ -109,8 +114,8 @@ python train.py
 8. `lm_head`：逐位置完成 `64→65`，得到原始 logits（已完成）。
 9. 同序整理 logits/targets 的 shape 并计算交叉熵 loss（已完成）。
 10. 一次 `zero_grad→backward→AdamW step` 参数更新（已完成）。
-11. 每轮重新取 batch 的多轮训练循环（当前）。
-12. train/validation 评估（下一步）。
+11. 每轮重新取 batch 的多轮训练循环（已完成）。
+12. `no_grad/eval` 下估计 train/validation 平均 loss（当前）。
 13. 因果采样生成字符文本。
 
 ## 给教师查看的方式
