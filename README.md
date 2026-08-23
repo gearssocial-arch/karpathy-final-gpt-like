@@ -95,11 +95,31 @@ cd karpathy-final-gpt-like
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+$env:PYTHONUTF8="1"
 python prepare_data.py
 python train.py
 ```
 
-成功运行后会打印 5 轮训练 loss、第 0/2/4 轮更新前的平均 train/val loss，以及 100 个新字符。短训练只用于验证完整流程，生成内容大多仍会杂乱；若要得到像 Shakespeare 的文本，需要显著增加训练轮数。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+`$env:PYTHONUTF8="1"` 只负责让 Windows PowerShell 正确显示程序中的中文提示；它不会改变训练数据、模型参数或生成结果。
+
+两个 Python 文件的职责不同：
+
+- `prepare_data.py` 只下载 `train.py` 需要的数据；第一次运行成功后通常不必重复执行。
+- `train.py` 读取数据、定义模型，并在文件末尾真正完成短训练、评估和生成。
+
+成功运行后会打印 5 轮训练 loss、第 0/2/4 轮更新前的平均 train/val loss，以及 100 个新字符。短训练只用于验证完整流程，生成内容大多仍会杂乱；这表示模型尚未学会字符规律，**不是编码乱码**。若要得到像 Shakespeare 的文本，需要显著增加训练轮数。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+
+## 新手阅读顺序
+
+不需要第一次就从头到尾记住所有 PyTorch 语法。建议按 `train.py` 中的编号阅读：
+
+1. 先读第 1—5 部分，确认文本怎样变成 `(B,T)` 的 `xb/yb`。
+2. 再读第 6 部分，确认字符 ID 怎样变成 `(B,T,64)` 的初始向量。
+3. 接着读第 7—10 部分，分别理解 Attention、FeedForward 和一个 Block。
+4. 再读第 11 部分，跟住 `idx → logits → loss` 的完整前向传播。
+5. 最后读第 12—13 部分，区分评估、训练更新和生成三条分支。
+
+遇到注释较长的地方，先看每个模块开头的输入输出 shape，再回头看具体语法。完整复习主线位于项目学习笔记 `06_第二个GPT-like模型整体思路.md`；该笔记不复制进本公开代码仓库。
 
 ## 与主控笔记的对齐规则
 

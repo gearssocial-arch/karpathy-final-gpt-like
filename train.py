@@ -1,7 +1,15 @@
-"""Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
+"""Karpathy 最终字符级 GPT-like 模型：新手逐步搭建版。
 
 当前阶段已走通数据、模型、loss、短训练、评估与因果采样生成。
 本项目明确跳过 Bigram 基线，只实现课程中的最终字符级 GPT-like 模型。
+
+第一次阅读只跟住下面这条主线即可：
+文本 → 字符 ID → xb/yb → Embedding → 4 个 Transformer Block
+→ lm_head → logits/loss → 反向传播更新 → 生成新字符。
+
+文件中的 1—13 是程序实际执行时涉及的逻辑模块。Python 会先读取配置、
+准备数据并定义函数/类；运行到文件末尾的 ``if __name__ == "__main__"`` 后，
+才会真正创建模型、开始训练并生成文本。
 """
 
 from pathlib import Path
@@ -145,8 +153,13 @@ def get_batch(split):
 
     if split == "train":
         source_data = train_data
-    else:
+    elif split == "val":
         source_data = val_data
+    else:
+        # 显式报错比把拼错的名称默默当成 val 更容易定位问题。
+        raise ValueError(
+            f"split 必须是 'train' 或 'val'，当前收到：{split!r}"
+        )
 
     # 随机产生 batch_size 个合法起点。torch.randint 的上界不包含在结果中；
     # 最大起点必须还留有 block_size+1 个字符，才能同时切出 x 和右移一格的 y。
@@ -417,7 +430,8 @@ class GPTLanguageModel(nn.Module):
     """当前路线：idx → Embedding → 四个 Block → ln_f → logits。"""
 
     def __init__(self):
-        # 先初始化 nn.Module，使下面两个子模块被 PyTorch 正确登记。
+        # 先初始化 nn.Module，使下面的 Embedding、Blocks、ln_f 和 lm_head
+        # 都被 PyTorch 正确登记，之后 optimizer 才能找到它们的参数。
         super().__init__()
 
         # Embedding 只建立每个位置最初的 64 维表示。
@@ -441,7 +455,7 @@ class GPTLanguageModel(nn.Module):
         self.lm_head = nn.Linear(n_embd, vocab_size)
 
     def forward(self, idx, targets=None):
-        """串联已分开的模块；暂时返回中间结果以便学习检查。"""
+        """完成一次前向传播，返回三维 logits 以及标量 loss（或 None）。"""
 
         # idx 是模型输入的字符 ID，shape 为 (B,T)。targets 默认是 None，
         # 表示调用者可以暂时不提供答案；以后计算 loss 时才会使用 targets。
@@ -617,7 +631,7 @@ if __name__ == "__main__":
     generated_text = decode(generated_ids[0].tolist())
 
     print("生成 ID shape:", generated_ids.shape)
-    print("生成文本（短训练仅用于验证流程）:")
+    print("生成文本（只训练 5 轮时内容杂乱是正常现象，不是编码乱码）:")
     print(generated_text)
 
     # 当前停止线：最终 GPT-like 模型的完整机制链已经跑通。

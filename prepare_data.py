@@ -1,4 +1,8 @@
-"""下载 Karpathy 课程使用的 Tiny Shakespeare 字符级训练文本。"""
+"""准备 train.py 需要的 Tiny Shakespeare 字符级训练文本。
+
+这个文件只负责下载数据，不会创建或训练模型。第一次运行项目时执行一次
+``python prepare_data.py`` 即可；以后检测到 data/input.txt 后不会重复下载。
+"""
 
 from pathlib import Path
 from urllib.request import urlopen
@@ -19,13 +23,14 @@ def main():
     DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
     print("正在下载 Tiny Shakespeare 数据集...")
 
+    # urlopen 发出网络请求；response.read() 得到下载文件的原始 bytes。
     with urlopen(DATA_URL, timeout=30) as response:
         data = response.read()
 
     if not data:
         raise RuntimeError("下载结果为空；请检查网络后重新运行。")
 
-    # 先写临时文件，再原子替换，避免中断时留下半截数据。
+    # 先写临时文件，再替换为正式文件，避免下载中断时留下半截 input.txt。
     temporary_path = DATA_PATH.with_suffix(".txt.tmp")
     temporary_path.write_bytes(data)
     temporary_path.replace(DATA_PATH)
