@@ -1,12 +1,13 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段只准备最终模型需要的数据与 batch。
-本项目明确跳过 Bigram 基线；后续会在同一个文件中继续加入最终模型。
+当前阶段在数据 batch 之后加入 Token Embedding 和 Position Embedding。
+本项目明确跳过 Bigram 基线；后续会在同一个文件中继续加入 Attention。
 """
 
 from pathlib import Path
 
 import torch
+import torch.nn as nn
 
 
 # -----------------------------------------------------------------------------
@@ -18,6 +19,9 @@ BATCH_SIZE = 16
 
 # 每包有 32 个字符位置；最终模型一次最多读取 32 个位置。
 BLOCK_SIZE = 32
+
+# 每个字符位置进入 Transformer 后，用 64 个数字表示。
+N_EMBD = 64
 
 # 固定随机种子，方便重复运行时得到相同的随机 batch。
 torch.manual_seed(1337)
@@ -146,19 +150,70 @@ def get_batch(split):
 
 
 # -----------------------------------------------------------------------------
-# 6. 当前检查点：只确认最终模型的输入题和答案准备正确
+# 6. 最终 GPT-like 模型的起点：Token Embedding + Position Embedding
+# -----------------------------------------------------------------------------
+
+class GPTLanguageModel(nn.Module):
+    """逐步搭建的最终字符级 GPT-like Transformer。"""
+
+    def __init__(self):
+        super().__init__()
+
+        # W_E：(65,64)。每个字符 ID 查出一个 64 维 Token 向量。
+        self.token_embedding_table = nn.Embedding(VOCAB_SIZE, N_EMBD)
+
+        # W_P：(32,64)。每个位置编号查出一个 64 维 Position 向量。
+        self.position_embedding_table = nn.Embedding(BLOCK_SIZE, N_EMBD)
+
+    def forward(self, idx, targets=None):
+        """把字符 ID 变成同时包含字符与位置信息的向量。"""
+
+        # idx 的 shape 是 (B,T)；每个格子仍只是一个字符 ID。
+        batch_size, sequence_length = idx.shape
+
+        if sequence_length > BLOCK_SIZE:
+            raise ValueError(
+                f"序列长度 {sequence_length} 超过 BLOCK_SIZE={BLOCK_SIZE}"
+            )
+
+        # 同一个字符无论出现在哪个位置，都从 W_E 查同一个 Token 向量。
+        # (B,T) → (B,T,64)
+        token_embedding = self.token_embedding_table(idx)
+
+        # 位置编号是 0,1,...,T-1；整批样本共享同一套位置编号。
+        # (T,) → (T,64)
+        position_ids = torch.arange(sequence_length, device=idx.device)
+        position_embedding = self.position_embedding_table(position_ids)
+
+        # PyTorch 会把 (T,64) 的位置向量应用到每个 batch。
+        # (B,T,64) + (T,64) → (B,T,64)
+        x = token_embedding + position_embedding
+
+        # targets 当前不参与 Embedding；加入 loss 时才会使用。
+        return x
+
+
+# -----------------------------------------------------------------------------
+# 7. 当前检查点：确认 (B,T) 字符 ID 已变成 (B,T,64) 位置向量
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
     xb, yb = get_batch("train")
+
+    model = GPTLanguageModel()
+    model = model.to(DEVICE)
+
+    # 调用 model(...) 会自动进入 GPTLanguageModel.forward(...)。
+    x = model(xb, yb)
 
     print("device:", DEVICE)
     print("文本字符数:", len(text))
     print("词表大小:", VOCAB_SIZE)
     print("xb.shape:", xb.shape)
     print("yb.shape:", yb.shape)
+    print("Embedding 后 x.shape:", x.shape)
     print("第 0 包 xb 的前 8 个 ID:", xb[0, :8].tolist())
     print("第 0 包 yb 的前 8 个 ID:", yb[0, :8].tolist())
 
-    # 当前停止线：这里还没有创建模型、Embedding、Attention、loss 或优化器。
-    # 下一步会直接创建最终 GPT-like 模型，不加入 Bigram 查表模型。
+    # 当前停止线：这里已有两张 Embedding 表，但还没有 Attention、loss 或优化器。
+    # 下一步会把 x 送入最终模型的 Attention，不加入 Bigram 查表模型。
