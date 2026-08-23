@@ -11,7 +11,7 @@
 
 ## 当前检查点
 
-当前已把两张 Embedding 表、四头因果 Attention 和 FeedForward 装入四个独立 Transformer Block，并加入最终 `ln_f`：
+当前已完成四个独立 Transformer Block、最终 `ln_f` 和输出 `lm_head`：
 
 ```text
 Tiny Shakespeare 原始文本
@@ -45,15 +45,19 @@ Tiny Shakespeare 原始文本
 [四个 Block 前后接力，参数互不相同]
 → x₀ → Block 1 → x₁ → Block 2 → x₂ → Block 3 → x₃ → Block 4 → x₄
 → ln_f: (B,T,64) → (B,T,64)
+
+[lm_head：为每个位置的下一字符候选打分]
+→ Linear: (B,T,64) → (B,T,65)
+→ logits[b,t,:]：位置 (b,t) 对 65 个候选字符的原始分数
 ```
 
 `Pre-LayerNorm` 表示每个子模块先接收经过数值整理的输入；残差主路仍保留未经该子模块覆盖的旧 `x`。Attention 和 FeedForward 产生的都是 `(B,T,64)` 更新量，因此可以与旧 `x` 对应位置、对应维度逐项相加。第一条残差完成后的新 `x`，才会继续进入第二次 LayerNorm 和 FeedForward。
 
 这里的 `4 * n_embd = 256` 表示 MLP 特意扩大的中间工作空间，与前面的“四个 Attention head”不是一回事。第一层的 `W_up:(256,64)` 为每个位置产生 256 个中间分数；ReLU 提供非线性；第二层的 `W_down:(64,256)` 再把这些响应组合成一张 64 维更新向量。两层 `Linear` 都只处理最后一维，因此不会让不同位置在 MLP 内互相读取。
 
-代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 负责四头拼接与投影，`FeedForward` 只做逐位置 MLP，`Block` 负责两次 LayerNorm 和两条残差连接，`GPTLanguageModel` 负责顺序连接 Embedding、四个独立 Block 与最终 `ln_f`。
+代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 负责四头拼接与投影，`FeedForward` 只做逐位置 MLP，`Block` 负责两次 LayerNorm 和两条残差连接，`GPTLanguageModel` 负责连接 Embedding、四个 Block、`ln_f` 与 `lm_head`。
 
-此版本尚未加入 `lm_head`、loss 或训练循环。这是刻意保留的可运行检查点；`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。
+此版本尚未加入 loss 或训练循环。这是刻意保留的可运行检查点：`logits` 只是原始分数，不是概率；`targets` 已进入 `forward` 接口，但下一阶段才用它指出每个位置的正确字符。
 
 ## 快速开始
 
@@ -69,7 +73,7 @@ python prepare_data.py
 python train.py
 ```
 
-成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、Embedding、四个 Block 和最终 `ln_f` 的输出 shape，以及部分 token ID；这些向量检查点都是 `(16,32,64)`。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、各向量检查点的 `(16,32,64)`，以及 `logits:(16,32,65)`。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
 
 ## 与主控笔记的对齐规则
 
@@ -86,9 +90,10 @@ python train.py
 4. `MultiHeadAttention`：四个独立 Head 拼接、投影回 `(B,T,64)`（已完成）。
 5. `FeedForward`：逐位置完成 `64→256→ReLU→64`（已完成）。
 6. 一个 Pre-LayerNorm `Block`：Attention/MLP 各有一条残差支路（已完成）。
-7. 四个独立 Block 前后接力，再经过最终 `ln_f`（当前）。
-8. `lm_head`、交叉熵 loss、AdamW 训练和 train/validation 评估。
-9. 因果采样生成字符文本。
+7. 四个独立 Block 前后接力，再经过最终 `ln_f`（已完成）。
+8. `lm_head`：逐位置完成 `64→65`，得到原始 logits（当前）。
+9. 整理 logits/targets 的 shape 并计算交叉熵 loss（下一步）。
+10. AdamW 训练、train/validation 评估和因果采样生成。
 
 ## 给教师查看的方式
 

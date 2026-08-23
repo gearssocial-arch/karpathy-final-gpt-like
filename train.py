@@ -1,7 +1,7 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段已经把 Embedding、四头因果 Attention 和 FeedForward 装入四个 Block。
-本项目明确跳过 Bigram 基线；后续会加入 lm_head，把 64 维变成字符 logits。
+当前阶段已完成四个 Block，并用 lm_head 把每个位置变成 65 个字符 logits。
+本项目明确跳过 Bigram 基线；后续才会用 targets 计算交叉熵 loss。
 """
 
 from pathlib import Path
@@ -402,7 +402,7 @@ class Block(nn.Module):
 # -----------------------------------------------------------------------------
 
 class GPTLanguageModel(nn.Module):
-    """当前路线：idx → Embedding → 四个 Block → 最终 LayerNorm。"""
+    """当前路线：idx → Embedding → 四个 Block → ln_f → logits。"""
 
     def __init__(self):
         # 先初始化 nn.Module，使下面两个子模块被 PyTorch 正确登记。
@@ -422,6 +422,12 @@ class GPTLanguageModel(nn.Module):
         # 它不是第五个 Block，也不包含 Attention、FeedForward 或残差相加。
         self.ln_f = nn.LayerNorm(n_embd)
 
+        # lm_head 相当于 Unembedding / W_U，对每个位置单独做 64 → 65。
+        # 权重 shape 是 (65,64)：65 行分别为 65 个候选字符打分，
+        # 每一行都会读取当前位置最终向量内部的全部 64 个数。
+        # 它与 Attention 的 64→64 self.proj 职责不同，也不是 W_E 的自动逆运算。
+        self.lm_head = nn.Linear(n_embd, vocab_size)
+
     def forward(self, idx, targets=None):
         """串联已分开的模块；暂时返回中间结果以便学习检查。"""
 
@@ -437,13 +443,17 @@ class GPTLanguageModel(nn.Module):
         # 最终 LayerNorm 仍只整理每个位置内部的 64 个数，shape 不变。
         final_output = self.ln_f(blocks_output)
 
-        # targets 当前不参与这些模块；加入 loss 时才会使用。
-        # 返回三个检查点，方便区分 Embedding、Block 堆叠与最终 ln_f。
-        return x, blocks_output, final_output
+        # 对所有 B 包、所有 T 个位置使用同一套 lm_head 参数。
+        # 每个位置得到 65 个原始候选分数；这些 logits 还不是概率。
+        logits = self.lm_head(final_output)  # (B,T,64) → (B,T,65)
+
+        # targets 当前仍不参与计算；下一阶段才用它指出每个位置的正确字符。
+        # 暂时返回四个检查点，方便逐段确认 shape。
+        return x, blocks_output, final_output, logits
 
 
 # -----------------------------------------------------------------------------
-# 12. 当前检查点：确认四个 Block 与最终 ln_f 的输出
+# 12. 当前检查点：确认最终 64 维向量怎样变成 65 个 logits
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -454,7 +464,7 @@ if __name__ == "__main__":
     xb, yb = get_batch("train")
 
     # 调用 model(...) 会自动进入 GPTLanguageModel.forward(...)。
-    x, blocks_output, final_output = model(xb, yb)
+    x, blocks_output, final_output, logits = model(xb, yb)
 
     print("device:", device)
     print("文本字符数:", len(text))
@@ -464,7 +474,9 @@ if __name__ == "__main__":
     print("Embedding 后 x.shape:", x.shape)
     print("四个 Block 后的输出 shape:", blocks_output.shape)
     print("最终 ln_f 后的输出 shape:", final_output.shape)
+    print("lm_head 后 logits.shape:", logits.shape)
+    print("第 0 包第 0 个位置的 logits 数量:", logits[0, 0].numel())
     print("第 0 包 xb 的前 8 个 ID:", xb[0, :8].tolist())
     print("第 0 包 yb 的前 8 个 ID:", yb[0, :8].tolist())
 
-    # 当前停止线：Transformer 主体已完成，还没有 lm_head、loss 或优化器。
+    # 当前停止线：已得到 logits，但它们尚未与 yb 比较，也还没有 loss 或优化器。
