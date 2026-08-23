@@ -1,7 +1,7 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段已从四个 Block 走到 loss，并完成一次 AdamW 参数更新。
-本项目明确跳过 Bigram 基线；后续才会扩展为多轮训练与评估循环。
+当前阶段已从四个 Block 走到 loss，并完成一个可运行的短训练循环。
+本项目明确跳过 Bigram 基线；后续才会加入 train/validation 评估。
 """
 
 from pathlib import Path
@@ -41,6 +41,10 @@ dropout = 0.0
 
 # AdamW 每次更新参数时使用的学习率；1e-3 就是 0.001。
 learning_rate = 1e-3
+
+# 当前教学检查点只训练 5 轮，保证普通 CPU 可以较快运行。
+# 课程完成版使用 5000 轮；后续加入评估分支时再切换到完整训练配置。
+max_iters = 5
 
 # 固定随机种子，方便重复运行时得到相同的随机 batch。
 torch.manual_seed(1337)
@@ -478,11 +482,11 @@ class GPTLanguageModel(nn.Module):
 
 
 # -----------------------------------------------------------------------------
-# 12. 当前检查点：用一个 loss 完成一次参数更新
+# 12. 当前检查点：把一次参数更新扩展成短训练循环
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    # 与完成版顺序一致：先创建模型，再抽取本轮训练题。
+    # 与完成版顺序一致：先创建模型和优化器，再进入训练循环。
     model = GPTLanguageModel()
     model = model.to(device)
 
@@ -493,49 +497,35 @@ if __name__ == "__main__":
         lr=learning_rate,
     )
 
-    xb, yb = get_batch("train")
-
-    # 调用 model(...) 会自动进入 GPTLanguageModel.forward(...)。
-    logits, loss = model(xb, yb)
-
-    # 下面复制一份 lm_head 权重只用于验证参数稍后确实发生变化；
-    # detach() 脱离自动求导记录，clone() 保存更新前的独立副本。
-    lm_head_before_step = model.lm_head.weight.detach().clone()
-
-    # PyTorch 默认把多次 backward 得到的梯度累加在 parameter.grad 中。
-    # zero_grad 清除旧梯度；set_to_none=True 表示直接把旧 .grad 设为 None。
-    # 它既不计算梯度，也不修改参数值。
-    optimizer.zero_grad(set_to_none=True)
-
-    # backward 从当前标量 loss 出发，沿计算图反向应用链式法则，
-    # 为 Embedding、Attention、MLP、LayerNorm 和 lm_head 等参数计算梯度。
-    # 梯度保存在各参数的 .grad 中；这一行仍然没有修改参数值。
-    loss.backward()
-
-    # 取 lm_head 的梯度大小作为检查证据；这不是训练必须的额外步骤。
-    lm_head_gradient_norm = model.lm_head.weight.grad.norm().item()
-
-    # step 才真正读取各参数的 .grad，并按 AdamW 规则修改参数。
-    optimizer.step()
-
-    # 比较更新前后 lm_head 权重，确认至少一个参数确实发生了变化。
-    lm_head_max_change = (
-        model.lm_head.weight.detach() - lm_head_before_step
-    ).abs().max().item()
-
     print("device:", device)
     print("文本字符数:", len(text))
     print("词表大小:", vocab_size)
-    print("xb.shape:", xb.shape)
-    print("yb.shape:", yb.shape)
-    print("lm_head 后 logits.shape:", logits.shape)
-    print("第 0 包第 0 个位置的 logits 数量:", logits[0, 0].numel())
-    print("计算 loss 时的题目数 B*T:", xb.shape[0] * xb.shape[1])
-    print("loss.shape:", loss.shape)
-    print("更新前 loss:", loss.item())
-    print("lm_head 梯度范数:", lm_head_gradient_norm)
-    print("一次 step 后 lm_head 最大参数变化:", lm_head_max_change)
-    print("第 0 包 xb 的前 8 个 ID:", xb[0, :8].tolist())
-    print("第 0 包 yb 的前 8 个 ID:", yb[0, :8].tolist())
+    print("训练轮数:", max_iters)
 
-    # 当前停止线：已完成一次参数更新，但还没有把它扩展成多轮训练循环。
+    for iteration in range(max_iters):
+        # 每一轮重新随机抽一批题；模型因此会逐步看到不同文本片段。
+        xb, yb = get_batch("train")
+
+        # 使用这一轮更新前的当前参数做前向传播，得到本轮标量 loss。
+        logits, loss = model(xb, yb)
+
+        # 清除上一轮梯度；否则 PyTorch 会把新旧梯度累加。
+        optimizer.zero_grad(set_to_none=True)
+
+        # 只计算本轮 loss 对全部可训练参数的梯度，尚未修改参数。
+        loss.backward()
+
+        # AdamW 读取本轮梯度并完成一次参数更新。
+        optimizer.step()
+
+        # iteration 从 0 开始；打印时加 1，更符合“第 1—5 轮”的阅读习惯。
+        print(
+            f"iteration {iteration + 1}/{max_iters}, "
+            f"loss {loss.item():.4f}"
+        )
+
+    print("最后一轮 xb.shape:", xb.shape)
+    print("最后一轮 yb.shape:", yb.shape)
+    print("最后一轮 logits.shape:", logits.shape)
+
+    # 当前停止线：已完成多轮训练，但还没有 train/validation 评估分支。
