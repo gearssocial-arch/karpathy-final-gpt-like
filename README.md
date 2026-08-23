@@ -20,13 +20,19 @@ Tiny Shakespeare 原始文本
 → train_data / val_data
 → get_batch
 → xb / yb: (B,T) = (16,32)
+
+[Embedding 模块：只建立每个位置的初始表示]
 → Token Embedding: (B,T) → (B,T,64)
 → Position Embedding: (T) → (T,64)
 → x = token_embedding + position_embedding: (B,T,64)
+
+[Attention 模块：只让位置读取自己和前文]
 → Q/K/V: (B,T,64) → (B,T,16)
 → QKᵀ + causal mask + Softmax: (B,T,T)
 → attention_weights @ V: (B,T,16)
 ```
+
+代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`GPTLanguageModel` 只负责按顺序连接两个模块。
 
 此版本尚未加入多头 Attention、MLP、loss 或训练循环。这是刻意保留的可运行检查点；`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。
 

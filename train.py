@@ -154,13 +154,60 @@ def get_batch(split):
 
 
 # -----------------------------------------------------------------------------
-# 6. 一个最小的单头因果 Attention
+# 6. Embedding：只负责把字符 ID 变成 64 维位置向量
+# -----------------------------------------------------------------------------
+
+# class 在这里定义“模块蓝图”；括号中的 nn.Module 是它继承的 PyTorch 父类。
+class TokenPositionEmbedding(nn.Module):
+    """字符信息 + 位置信息：(B,T) → (B,T,64)。"""
+
+    def __init__(self):
+        # 创建 TokenPositionEmbedding() 时，Python 会自动执行 __init__。
+        # self 表示这一次实际创建出来的模块对象；两张表都挂在 self 上。
+
+        # super() 指向父类 nn.Module；调用父类的 __init__ 完成 PyTorch
+        # 内部初始化。这样两张 Embedding 表才会被登记为可训练层。
+        super().__init__()
+
+        # W_E：(65,64)。每个字符 ID 查出一个 64 维 Token 向量。
+        self.token_embedding_table = nn.Embedding(VOCAB_SIZE, N_EMBD)
+
+        # W_P：(32,64)。每个位置编号查出一个 64 维 Position 向量。
+        self.position_embedding_table = nn.Embedding(BLOCK_SIZE, N_EMBD)
+
+    def forward(self, idx):
+        """本模块只处理 idx，不读取 targets，也不执行 Attention。"""
+
+        # idx 的 shape 是 (B,T)；每个格子仍只是一个字符 ID。
+        sequence_length = idx.shape[1]
+
+        if sequence_length > BLOCK_SIZE:
+            raise ValueError(
+                f"序列长度 {sequence_length} 超过 BLOCK_SIZE={BLOCK_SIZE}"
+            )
+
+        # 同一个字符无论出现在哪个位置，都从 W_E 查同一个 Token 向量。
+        token_embedding = self.token_embedding_table(idx)  # (B,T) → (B,T,64)
+
+        # 全部 batch 共享 0,1,...,T-1 这套位置编号。
+        position_ids = torch.arange(sequence_length, device=idx.device)
+        position_embedding = self.position_embedding_table(position_ids)  # (T,64)
+
+        # PyTorch 把 (T,64) 的位置向量应用到每个 batch。
+        x = token_embedding + position_embedding  # (B,T,64)
+
+        return x
+
+
+# -----------------------------------------------------------------------------
+# 7. Attention：只负责让每个位置读取自己和前文
 # -----------------------------------------------------------------------------
 
 class Head(nn.Module):
-    """让每个位置按内容选择性读取自己和前文。"""
+    """单头因果 Attention：(B,T,64) → (B,T,16)。"""
 
     def __init__(self, head_size):
+        # 先初始化 nn.Module，使 Q/K/V 被登记为可训练层。
         super().__init__()
 
         # 三个可训练线性层都读取 64 维 x，但各自产生一张 16 维卡片。
@@ -210,58 +257,29 @@ class Head(nn.Module):
 
 
 # -----------------------------------------------------------------------------
-# 7. 最终 GPT-like 模型：Embedding → 单头 Attention
+# 8. 最终 GPT-like 模型：只负责按顺序连接两个独立模块
 # -----------------------------------------------------------------------------
 
-# class 在这里定义“模型蓝图”；括号中的 nn.Module 是它继承的 PyTorch 父类。
 class GPTLanguageModel(nn.Module):
-    """逐步搭建的最终字符级 GPT-like Transformer。"""
+    """当前路线：idx → Embedding → 单头 Attention。"""
 
     def __init__(self):
-        # 创建 GPTLanguageModel() 时，Python 会自动执行 __init__。
-        # self 表示这一次实际创建出来的模型对象；后续各层都挂在 self 上。
-
-        # super() 指向父类 nn.Module；调用父类的 __init__ 完成 PyTorch
-        # 内部初始化。这样下方两张 Embedding 表才会被登记为可训练层，
-        # model.parameters()、model.to(DEVICE) 和保存/加载参数才能正常工作。
+        # 先初始化 nn.Module，使下面两个子模块被 PyTorch 正确登记。
         super().__init__()
 
-        # W_E：(65,64)。每个字符 ID 查出一个 64 维 Token 向量。
-        self.token_embedding_table = nn.Embedding(VOCAB_SIZE, N_EMBD)
-
-        # W_P：(32,64)。每个位置编号查出一个 64 维 Position 向量。
-        self.position_embedding_table = nn.Embedding(BLOCK_SIZE, N_EMBD)
+        # Embedding 和 Attention 各自封装、各负其责。
+        self.embedding = TokenPositionEmbedding()
 
         # 当前只接入一个 16 维 head；下一阶段再扩展为四个独立 head。
         self.attention_head = Head(HEAD_SIZE)
 
     def forward(self, idx, targets=None):
-        """把字符 ID 变成同时包含字符与位置信息的向量。"""
+        """串联已分开的模块；暂时返回中间结果以便学习检查。"""
 
-        # idx 的 shape 是 (B,T)；每个格子仍只是一个字符 ID。
-        # idx.shape[1] 是 T；这里不额外创建当前用不到的 B 变量。
-        sequence_length = idx.shape[1]
+        # 第一部分：只做 Embedding，得到每个位置的 64 维初始表示。
+        x = self.embedding(idx)  # (B,T) → (B,T,64)
 
-        if sequence_length > BLOCK_SIZE:
-            raise ValueError(
-                f"序列长度 {sequence_length} 超过 BLOCK_SIZE={BLOCK_SIZE}"
-            )
-
-        # 同一个字符无论出现在哪个位置，都从 W_E 查同一个 Token 向量。
-        # (B,T) → (B,T,64)
-        token_embedding = self.token_embedding_table(idx)
-
-        # 位置编号是 0,1,...,T-1；整批样本共享同一套位置编号。
-        # (T,) → (T,64)
-        position_ids = torch.arange(sequence_length, device=idx.device)
-        position_embedding = self.position_embedding_table(position_ids)
-
-        # PyTorch 会把 (T,64) 的位置向量应用到每个 batch。
-        # (B,T,64) + (T,64) → (B,T,64)
-        x = token_embedding + position_embedding
-
-        # 一个 head 让每个位置读取允许看到的前文。
-        # (B,T,64) → (B,T,16)
+        # 第二部分：只做单头 Attention，让位置读取允许看到的前文。
         attention_output = self.attention_head(x)
 
         # targets 当前不参与 Embedding 或 Attention；加入 loss 时才会使用。
@@ -270,7 +288,7 @@ class GPTLanguageModel(nn.Module):
 
 
 # -----------------------------------------------------------------------------
-# 8. 当前检查点：确认单头 Attention 输出 (B,T,16)
+# 9. 当前检查点：分别确认 Embedding 与 Attention 的输出
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
