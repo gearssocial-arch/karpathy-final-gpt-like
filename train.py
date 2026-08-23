@@ -1,7 +1,7 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段在 Embedding 之后加入一个单头因果 Attention。
-本项目明确跳过 Bigram 基线；后续会在同一个文件中扩展为多头 Attention。
+当前阶段在 Embedding 之后加入四头因果 Attention。
+本项目明确跳过 Bigram 基线；后续会在同一个文件中加入 MLP 与 Block。
 """
 
 from pathlib import Path
@@ -268,11 +268,38 @@ class Head(nn.Module):
 
 
 # -----------------------------------------------------------------------------
-# 8. 最终 GPT-like 模型：只负责按顺序连接两个独立模块
+# 8. 多头 Attention：四个独立 Head 拼回 64 维
+# -----------------------------------------------------------------------------
+
+class MultiHeadAttention(nn.Module):
+    """四头因果 Attention：(B,T,64) → (B,T,64)。"""
+
+    def __init__(self, num_heads, head_size):
+        super().__init__()
+
+        # ModuleList 会创建并登记四个参数互不相同的 Head。
+        # 这不是让同一个 Head 重复计算四次。
+        self.heads = nn.ModuleList(
+            [Head(head_size) for _ in range(num_heads)]
+        )
+
+        # 四份 16 维结果拼成 64 维后，再在 Attention 内部重新混合。
+        self.proj = nn.Linear(n_embd, n_embd)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x):
+        # 每个 h(x) 都是 (B,T,16)；dim=-1 只拼接最后的向量维度。
+        out = torch.cat([h(x) for h in self.heads], dim=-1)  # (B,T,64)
+        out = self.dropout(self.proj(out))  # (B,T,64)
+        return out
+
+
+# -----------------------------------------------------------------------------
+# 9. 最终 GPT-like 模型：只负责按顺序连接两个独立模块
 # -----------------------------------------------------------------------------
 
 class GPTLanguageModel(nn.Module):
-    """当前路线：idx → Embedding → 单头 Attention。"""
+    """当前路线：idx → Embedding → 四头 Attention。"""
 
     def __init__(self):
         # 先初始化 nn.Module，使下面两个子模块被 PyTorch 正确登记。
@@ -281,8 +308,8 @@ class GPTLanguageModel(nn.Module):
         # Embedding 和 Attention 各自封装、各负其责。
         self.embedding = TokenPositionEmbedding()
 
-        # 当前只接入一个 16 维 head；下一阶段再扩展为四个独立 head。
-        self.attention_head = Head(head_size)
+        # 四个独立 Head 各输出 16 维，拼接并投影后回到 64 维。
+        self.attention = MultiHeadAttention(n_head, head_size)
 
     def forward(self, idx, targets=None):
         """串联已分开的模块；暂时返回中间结果以便学习检查。"""
@@ -290,16 +317,16 @@ class GPTLanguageModel(nn.Module):
         # 第一部分：只做 Embedding，得到每个位置的 64 维初始表示。
         x = self.embedding(idx)  # (B,T) → (B,T,64)
 
-        # 第二部分：只做单头 Attention，让位置读取允许看到的前文。
-        attention_output = self.attention_head(x)
+        # 第二部分：只做四头 Attention，让位置用四套参数读取前文。
+        attention_output = self.attention(x)
 
         # targets 当前不参与 Embedding 或 Attention；加入 loss 时才会使用。
-        # 暂时同时返回 x 和单头输出，方便检查两个关键 shape。
+        # 暂时同时返回 x 和多头输出，方便检查两个模块的边界。
         return x, attention_output
 
 
 # -----------------------------------------------------------------------------
-# 9. 当前检查点：分别确认 Embedding 与 Attention 的输出
+# 10. 当前检查点：分别确认 Embedding 与多头 Attention 的输出
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -318,9 +345,8 @@ if __name__ == "__main__":
     print("xb.shape:", xb.shape)
     print("yb.shape:", yb.shape)
     print("Embedding 后 x.shape:", x.shape)
-    print("单头 Attention 输出 shape:", attention_output.shape)
+    print("多头 Attention 输出 shape:", attention_output.shape)
     print("第 0 包 xb 的前 8 个 ID:", xb[0, :8].tolist())
     print("第 0 包 yb 的前 8 个 ID:", yb[0, :8].tolist())
 
-    # 当前停止线：这里只完成一个 16 维 head，还没有多头、loss 或优化器。
-    # 下一步会创建四个独立 head，并把四份输出拼回 64 维。
+    # 当前停止线：已完成四头 Attention，还没有 MLP、Block、loss 或优化器。
