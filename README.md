@@ -11,7 +11,7 @@
 
 ## 当前检查点
 
-当前已完成四个独立 Transformer Block、最终 `ln_f`、输出 `lm_head` 和交叉熵 loss：
+当前已完成完整前向传播、交叉熵 loss 和一次 AdamW 参数更新：
 
 ```text
 Tiny Shakespeare 原始文本
@@ -54,6 +54,11 @@ Tiny Shakespeare 原始文本
 → logits_for_loss: (B,T,65) → (B*T,65) = (512,65)
 → targets_for_loss: (B,T) → (B*T) = (512,)
 → cross_entropy → loss：一个标量
+
+[一次参数更新]
+→ zero_grad：清除旧梯度
+→ backward：计算本轮梯度，但不修改参数
+→ AdamW step：读取梯度并真正修改参数
 ```
 
 `Pre-LayerNorm` 表示每个子模块先接收经过数值整理的输入；残差主路仍保留未经该子模块覆盖的旧 `x`。Attention 和 FeedForward 产生的都是 `(B,T,64)` 更新量，因此可以与旧 `x` 对应位置、对应维度逐项相加。第一条残差完成后的新 `x`，才会继续进入第二次 LayerNorm 和 FeedForward。
@@ -62,7 +67,7 @@ Tiny Shakespeare 原始文本
 
 代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 负责四头拼接与投影，`FeedForward` 只做逐位置 MLP，`Block` 负责两次 LayerNorm 和两条残差连接，`GPTLanguageModel` 负责连接 Embedding、四个 Block、`ln_f` 与 `lm_head`。
 
-此版本尚未加入反向传播、优化器或训练循环。这是刻意保留的可运行检查点：有 `targets` 时计算标量 loss；没有 `targets` 时返回 `loss=None`，为之后的生成分支保留接口。
+此版本尚未加入多轮训练、train/validation 评估或生成。这是刻意保留的可运行检查点：目前只抽取一个 batch 并执行一次 `zero_grad → backward → step`，以便分别理解三个动作。
 
 ## 快速开始
 
@@ -78,7 +83,7 @@ python prepare_data.py
 python train.py
 ```
 
-成功运行后会打印 `xb/yb:(16,32)`、`logits:(16,32,65)`、题目数 `B*T=512`，以及 0 维标量 `loss`。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+成功运行后会打印 `xb/yb:(16,32)`、`logits:(16,32,65)`、题目数 `B*T=512`、标量 loss、`lm_head` 梯度范数和一次 step 后的参数变化。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
 
 ## 与主控笔记的对齐规则
 
@@ -97,8 +102,10 @@ python train.py
 6. 一个 Pre-LayerNorm `Block`：Attention/MLP 各有一条残差支路（已完成）。
 7. 四个独立 Block 前后接力，再经过最终 `ln_f`（已完成）。
 8. `lm_head`：逐位置完成 `64→65`，得到原始 logits（已完成）。
-9. 同序整理 logits/targets 的 shape 并计算交叉熵 loss（当前）。
-10. AdamW 训练、train/validation 评估和因果采样生成（下一步）。
+9. 同序整理 logits/targets 的 shape 并计算交叉熵 loss（已完成）。
+10. 一次 `zero_grad→backward→AdamW step` 参数更新（当前）。
+11. 多轮训练与 train/validation 评估（下一步）。
+12. 因果采样生成字符文本。
 
 ## 给教师查看的方式
 
