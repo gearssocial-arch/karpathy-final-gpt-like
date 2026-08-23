@@ -153,10 +153,17 @@ def get_batch(split):
 # 6. 最终 GPT-like 模型的起点：Token Embedding + Position Embedding
 # -----------------------------------------------------------------------------
 
+# class 在这里定义“模型蓝图”；括号中的 nn.Module 是它继承的 PyTorch 父类。
 class GPTLanguageModel(nn.Module):
     """逐步搭建的最终字符级 GPT-like Transformer。"""
 
     def __init__(self):
+        # 创建 GPTLanguageModel() 时，Python 会自动执行 __init__。
+        # self 表示这一次实际创建出来的模型对象；后续各层都挂在 self 上。
+
+        # super() 指向父类 nn.Module；调用父类的 __init__ 完成 PyTorch
+        # 内部初始化。这样下方两张 Embedding 表才会被登记为可训练层，
+        # model.parameters()、model.to(DEVICE) 和保存/加载参数才能正常工作。
         super().__init__()
 
         # W_E：(65,64)。每个字符 ID 查出一个 64 维 Token 向量。
