@@ -178,19 +178,20 @@ class TokenPositionEmbedding(nn.Module):
     def forward(self, idx):
         """本模块只处理 idx，不读取 targets，也不执行 Attention。"""
 
-        # idx 的 shape 是 (B,T)；每个格子仍只是一个字符 ID。
-        sequence_length = idx.shape[1]
+        # 与笔记保持一致：B 是题包数，T 是每包的字符位置数。
+        # 即使本模块主要使用 T，也保留 B,T 的完整 shape 地图。
+        B, T = idx.shape
 
-        if sequence_length > BLOCK_SIZE:
+        if T > BLOCK_SIZE:
             raise ValueError(
-                f"序列长度 {sequence_length} 超过 BLOCK_SIZE={BLOCK_SIZE}"
+                f"序列长度 {T} 超过 BLOCK_SIZE={BLOCK_SIZE}"
             )
 
         # 同一个字符无论出现在哪个位置，都从 W_E 查同一个 Token 向量。
         token_embedding = self.token_embedding_table(idx)  # (B,T) → (B,T,64)
 
         # 全部 batch 共享 0,1,...,T-1 这套位置编号。
-        position_ids = torch.arange(sequence_length, device=idx.device)
+        position_ids = torch.arange(T, device=idx.device)
         position_embedding = self.position_embedding_table(position_ids)  # (T,64)
 
         # PyTorch 把 (T,64) 的位置向量应用到每个 batch。
@@ -226,8 +227,9 @@ class Head(nn.Module):
     def forward(self, x):
         """输入 (B,T,64)，输出这个 head 的 (B,T,16) 上下文表示。"""
 
-        # x.shape[1] 是 T：这一包序列包含多少个字符位置。
-        sequence_length = x.shape[1]
+        # 与笔记和 Karpathy 源码保持一致：
+        # B=题包数，T=每包的位置数，C=每个位置向量的内部维度（这里是 64）。
+        B, T, C = x.shape
 
         # 同一套 W_K/W_Q/W_V 会应用于全部 batch、全部位置。
         key = self.key(x)      # (B,T,64) → (B,T,16)
@@ -238,12 +240,13 @@ class Head(nn.Module):
         # (B,T,16) @ (B,16,T) → (B,T,T)
         attention_weights = query @ key.transpose(-2, -1)
 
-        # 按 Q/K 的内部维度缩放，避免点积过大；shape 不变。
+        # 按 Q/K 的内部维度 16 缩放，避免点积过大；shape 不变。
+        # 这里不用输入 x 的 C=64；两种写法的差异已在笔记第 7.3 节标明。
         attention_weights = attention_weights * key.shape[-1] ** -0.5
 
         # 每一行只能读取当前位置及其左侧；未来格先写成 -∞。
         attention_weights = attention_weights.masked_fill(
-            self.tril[:sequence_length, :sequence_length] == 0,
+            self.tril[:T, :T] == 0,
             float("-inf"),
         )
 
