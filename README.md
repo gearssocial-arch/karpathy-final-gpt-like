@@ -1,0 +1,57 @@
+# Karpathy Final GPT-like Model
+
+基于 Andrej Karpathy《[Let's build GPT: from scratch, in code, spelled out](https://www.youtube.com/watch?v=kCc8FmEb1nY)》的字符级 GPT-like Transformer 学习工程。它以一个可追踪、可复现的 Git 仓库记录从数据批次到最终训练与文本生成的实现过程。
+
+## 项目边界
+
+- 仅实现课程中的**第二个（最终）字符级 GPT-like Transformer**。
+- 明确不实现前面的 Bigram `65 × 65` 查表基线。
+- `train.py` 是唯一的模型实现文件，随学习进展逐步扩展。
+- 不包含课程笔记、Notebook、历史 PyCharm 练习或其他机器学习材料。
+
+## 当前检查点
+
+当前已实现最终模型共用的数据准备链：
+
+```text
+Tiny Shakespeare 原始文本
+→ 65 个字符的词表与 encode/decode
+→ 字符 ID 张量
+→ train_data / val_data
+→ get_batch
+→ xb / yb: (B,T) = (16,32)
+```
+
+此版本尚未加入 Embedding、Attention、MLP、loss 或训练循环。这是刻意保留的可运行检查点；后续提交会在同一 `train.py` 中依次加入最终模型的各个组成部分。
+
+## 快速开始
+
+要求：Python 3.11（或兼容版本）与 PyTorch。
+
+```powershell
+git clone <你的仓库地址>
+cd final_gpt_like_project
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python prepare_data.py
+python train.py
+```
+
+成功运行后会打印计算设备、词表大小，以及 `xb`、`yb` 的 shape 和部分 token ID。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+
+## 代码路线
+
+1. 读取文本、分词和构造 `(B,T)` 训练批次（当前）。
+2. Token Embedding + Position Embedding，得到 `(B,T,64)`。
+3. `Head`、`MultiHeadAttention`、`FeedForward` 与 `Block`。
+4. `lm_head`、交叉熵 loss、AdamW 训练和 train/validation 评估。
+5. 因果采样生成字符文本。
+
+## 给教师查看的方式
+
+- 以仓库的 `main` 分支呈现目前可运行的版本。
+- 每完成一个可解释的里程碑，形成一次小而清楚的 Git commit。
+- 在展示或提交时，提供一个固定 commit hash 或 Git tag（例如 `v0.1-data-batches`），使老师看到的代码、README 和结果始终对应同一版本。
+
+Git 记录的是主动提交的版本快照；将 commit `push` 到 GitHub/Gitee 后，远程仓库才会同步为老师可见的最新状态。

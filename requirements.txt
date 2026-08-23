@@ -1,0 +1,2 @@
+# The project was verified with Python 3.11 and PyTorch 2.13.0 (CPU build).
+torch>=2.0,<3.0

@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.idea/
+.venv/
+
+# Dataset is fetched reproducibly by prepare_data.py; do not version the copy.
+data/input.txt
+
+# Training artefacts can become large and are reproducible from the code.
+checkpoints/
+runs/
+samples/
+*.pt
+*.pth
+
+# Operating-system metadata.
+.DS_Store
+Thumbs.db

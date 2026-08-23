@@ -1,0 +1,2 @@
+# Keep text files stable across Windows, macOS, and Linux clones.
+* text=auto eol=lf
