@@ -24,12 +24,12 @@ Tiny Shakespeare 原始文本
 [Embedding 模块：只建立每个位置的初始表示]
 → Token Embedding: (B,T) → (B,T,64)
 → Position Embedding: (T) → (T,64)
-→ x = token_embedding + position_embedding: (B,T,64)
+→ x = tok_emb + pos_emb: (B,T,64)
 
 [Attention 模块：只让位置读取自己和前文]
 → Q/K/V: (B,T,64) → (B,T,16)
 → QKᵀ + causal mask + Softmax: (B,T,T)
-→ attention_weights @ V: (B,T,16)
+→ wei @ v: (B,T,16)
 ```
 
 代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`GPTLanguageModel` 只负责按顺序连接两个模块。
@@ -41,8 +41,8 @@ Tiny Shakespeare 原始文本
 要求：Python 3.11（或兼容版本）与 PyTorch。
 
 ```powershell
-git clone <你的仓库地址>
-cd final_gpt_like_project
+git clone https://github.com/gearssocial-arch/karpathy-final-gpt-like.git
+cd karpathy-final-gpt-like
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -51,6 +51,13 @@ python train.py
 ```
 
 成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、`x:(16,32,64)`、单头输出 `(16,32,16)`，以及部分 token ID。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+
+## 与主控笔记的对齐规则
+
+- 代码以当前主控笔记为学习入口，核心变量、运算顺序和 shape 表达保持一致，例如 `B,T = idx.shape`、`B,T,C = x.shape`、`tok_emb/pos_emb` 与 `k/q/wei/v/out`。
+- 为了让初学阶段可以逐行解释，代码会保留少量教学展开，例如普通循环版 `encode/decode/get_batch`、显式的 `position_ids`，以及相互分开的 Embedding 与 Attention 模块。
+- 数据下载和缺失文件提示属于可复现工程所需的补充，不改变课程模型机制。
+- 如果笔记与课程最终源码发生冲突，先明确记录冲突并核实机制，再同步修正笔记与代码，不让两边暗中分叉。
 
 ## 代码路线
 

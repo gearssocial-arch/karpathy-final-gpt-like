@@ -10,28 +10,35 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+# 核心变量、运算顺序和 shape 表达以当前主控笔记为准；
+# 为初学阶段保留的教学展开统一记录在 README 中。
+
 
 # -----------------------------------------------------------------------------
 # 1. 当前小模型的基础配置
 # -----------------------------------------------------------------------------
 
 # 一次并排处理 16 包彼此独立的文本片段。
-BATCH_SIZE = 16
+batch_size = 16
 
 # 每包有 32 个字符位置；最终模型一次最多读取 32 个位置。
-BLOCK_SIZE = 32
+block_size = 32
 
 # 每个字符位置进入 Transformer 后，用 64 个数字表示。
-N_EMBD = 64
+n_embd = 64
 
-# 最终模型有 4 个 head；当前先单独实现其中一个 16 维 head。
-HEAD_SIZE = 16
+# 最终模型有 4 个独立 head，所以每个 head 使用 64÷4=16 维。
+n_head = 4
+head_size = n_embd // n_head
+
+# 与笔记中的完成版一致；0.0 表示当前不实际丢弃任何连接。
+dropout = 0.0
 
 # 固定随机种子，方便重复运行时得到相同的随机 batch。
 torch.manual_seed(1337)
 
 # 有可用 CUDA 时使用 GPU，否则使用 CPU。
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 # -----------------------------------------------------------------------------
@@ -60,7 +67,7 @@ text = DATA_PATH.read_text(encoding="utf-8")
 
 # chars：文本中出现过的不同字符，去重后按固定顺序排列。
 chars = sorted(list(set(text)))
-VOCAB_SIZE = len(chars)
+vocab_size = len(chars)
 
 # stoi：字符 → 整数 ID；itos：整数 ID → 字符。
 stoi = {}
@@ -102,10 +109,10 @@ def decode(token_ids):
 # data 是一维 long 张量；每个元素是一个字符 ID，而不是 Embedding 向量。
 data = torch.tensor(encode(text), dtype=torch.long)
 
-# 前 90% 用于训练参数，后 10% 留作验证。
-split_index = int(0.9 * len(data))
-train_data = data[:split_index]
-val_data = data[split_index:]
+# 与笔记一致，n 是训练集与验证集的切分位置。
+n = int(0.9 * len(data))
+train_data = data[:n]
+val_data = data[n:]
 
 
 # -----------------------------------------------------------------------------
@@ -120,10 +127,10 @@ def get_batch(split):
     else:
         source_data = val_data
 
-    # 随机产生 BATCH_SIZE 个合法起点。
+    # 随机产生 batch_size 个合法起点。
     starts = torch.randint(
-        len(source_data) - BLOCK_SIZE,
-        (BATCH_SIZE,),
+        len(source_data) - block_size,
+        (batch_size,),
     )
 
     x_pieces = []
@@ -133,11 +140,11 @@ def get_batch(split):
         # start_tensor 是只装一个整数的 0 维张量；item() 取出普通 Python 整数。
         start = start_tensor.item()
 
-        # 一包 x：从起点连续取 BLOCK_SIZE 个字符 ID。
-        one_x = source_data[start : start + BLOCK_SIZE]
+        # 一包 x：从起点连续取 block_size 个字符 ID。
+        one_x = source_data[start : start + block_size]
 
         # 同一包 y：整体向后错开一个字符，保存每个位置的正确下一 ID。
-        one_y = source_data[start + 1 : start + BLOCK_SIZE + 1]
+        one_y = source_data[start + 1 : start + block_size + 1]
 
         x_pieces.append(one_x)
         y_pieces.append(one_y)
@@ -147,8 +154,8 @@ def get_batch(split):
     y = torch.stack(y_pieces)
 
     # 模型和数据必须位于同一计算设备。
-    x = x.to(DEVICE)
-    y = y.to(DEVICE)
+    x = x.to(device)
+    y = y.to(device)
 
     return x, y
 
@@ -170,10 +177,10 @@ class TokenPositionEmbedding(nn.Module):
         super().__init__()
 
         # W_E：(65,64)。每个字符 ID 查出一个 64 维 Token 向量。
-        self.token_embedding_table = nn.Embedding(VOCAB_SIZE, N_EMBD)
+        self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
 
         # W_P：(32,64)。每个位置编号查出一个 64 维 Position 向量。
-        self.position_embedding_table = nn.Embedding(BLOCK_SIZE, N_EMBD)
+        self.position_embedding_table = nn.Embedding(block_size, n_embd)
 
     def forward(self, idx):
         """本模块只处理 idx，不读取 targets，也不执行 Attention。"""
@@ -182,20 +189,20 @@ class TokenPositionEmbedding(nn.Module):
         # 即使本模块主要使用 T，也保留 B,T 的完整 shape 地图。
         B, T = idx.shape
 
-        if T > BLOCK_SIZE:
+        if T > block_size:
             raise ValueError(
-                f"序列长度 {T} 超过 BLOCK_SIZE={BLOCK_SIZE}"
+                f"序列长度 {T} 超过 block_size={block_size}"
             )
 
-        # 同一个字符无论出现在哪个位置，都从 W_E 查同一个 Token 向量。
-        token_embedding = self.token_embedding_table(idx)  # (B,T) → (B,T,64)
+        # 与笔记一致：tok_emb 是字符 ID 查 W_E 后得到的 Token 向量。
+        tok_emb = self.token_embedding_table(idx)  # (B,T) → (B,T,64)
 
-        # 全部 batch 共享 0,1,...,T-1 这套位置编号。
+        # pos_emb 是位置编号 0,1,...,T-1 查 W_P 后得到的位置向量。
         position_ids = torch.arange(T, device=idx.device)
-        position_embedding = self.position_embedding_table(position_ids)  # (T,64)
+        pos_emb = self.position_embedding_table(position_ids)  # (T,64)
 
         # PyTorch 把 (T,64) 的位置向量应用到每个 batch。
-        x = token_embedding + position_embedding  # (B,T,64)
+        x = tok_emb + pos_emb  # (B,T,64)
 
         return x
 
@@ -213,16 +220,19 @@ class Head(nn.Module):
 
         # 三个可训练线性层都读取 64 维 x，但各自产生一张 16 维卡片。
         # Query/Key 决定“读取谁”，Value 提供“实际取回什么”。
-        self.key = nn.Linear(N_EMBD, head_size, bias=False)
-        self.query = nn.Linear(N_EMBD, head_size, bias=False)
-        self.value = nn.Linear(N_EMBD, head_size, bias=False)
+        self.key = nn.Linear(n_embd, head_size, bias=False)
+        self.query = nn.Linear(n_embd, head_size, bias=False)
+        self.value = nn.Linear(n_embd, head_size, bias=False)
 
         # tril 是固定的因果许可表，不参与训练。register_buffer 会让它随
         # 模型一起移动到 CPU/GPU，但不会把它登记成可训练参数。
         self.register_buffer(
             "tril",
-            torch.tril(torch.ones(BLOCK_SIZE, BLOCK_SIZE)),
+            torch.tril(torch.ones(block_size, block_size)),
         )
+
+        # 笔记中的完成版在这里创建 dropout；当前 dropout=0.0，数值不变。
+        self.dropout = nn.Dropout(dropout)
 
     def forward(self, x):
         """输入 (B,T,64)，输出这个 head 的 (B,T,16) 上下文表示。"""
@@ -231,32 +241,30 @@ class Head(nn.Module):
         # B=题包数，T=每包的位置数，C=每个位置向量的内部维度（这里是 64）。
         B, T, C = x.shape
 
-        # 同一套 W_K/W_Q/W_V 会应用于全部 batch、全部位置。
-        key = self.key(x)      # (B,T,64) → (B,T,16)
-        query = self.query(x)  # (B,T,64) → (B,T,16)
-        value = self.value(x)  # (B,T,64) → (B,T,16)
+        # 与笔记一致：先生成 k、q；v 在读取比例确定后再生成。
+        k = self.key(x)  # (B,T,64) → (B,T,16)
+        q = self.query(x)  # (B,T,64) → (B,T,16)
 
         # transpose(-2,-1) 交换 K 的最后两维，一次算出所有 Q·K 分数。
         # (B,T,16) @ (B,16,T) → (B,T,T)
-        attention_weights = query @ key.transpose(-2, -1)
-
-        # 按 Q/K 的内部维度 16 缩放，避免点积过大；shape 不变。
-        # 这里不用输入 x 的 C=64；两种写法的差异已在笔记第 7.3 节标明。
-        attention_weights = attention_weights * key.shape[-1] ** -0.5
+        wei = q @ k.transpose(-2, -1) * k.shape[-1] ** -0.5
 
         # 每一行只能读取当前位置及其左侧；未来格先写成 -∞。
-        attention_weights = attention_weights.masked_fill(
+        wei = wei.masked_fill(
             self.tril[:T, :T] == 0,
             float("-inf"),
         )
 
         # dim=-1：每个 Query 位置单独沿所有 Key 位置分配读取比例。
-        attention_weights = F.softmax(attention_weights, dim=-1)
+        wei = F.softmax(wei, dim=-1)
+        wei = self.dropout(wei)
 
+        # 确定“读取谁”的比例后，再生成并汇总 Value。
+        v = self.value(x)  # (B,T,64) → (B,T,16)
         # (B,T,T) @ (B,T,16) → (B,T,16)
-        output = attention_weights @ value
+        out = wei @ v
 
-        return output
+        return out
 
 
 # -----------------------------------------------------------------------------
@@ -274,7 +282,7 @@ class GPTLanguageModel(nn.Module):
         self.embedding = TokenPositionEmbedding()
 
         # 当前只接入一个 16 维 head；下一阶段再扩展为四个独立 head。
-        self.attention_head = Head(HEAD_SIZE)
+        self.attention_head = Head(head_size)
 
     def forward(self, idx, targets=None):
         """串联已分开的模块；暂时返回中间结果以便学习检查。"""
@@ -295,17 +303,18 @@ class GPTLanguageModel(nn.Module):
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    xb, yb = get_batch("train")
-
+    # 与完成版顺序一致：先创建模型，再抽取本轮训练题。
     model = GPTLanguageModel()
-    model = model.to(DEVICE)
+    model = model.to(device)
+
+    xb, yb = get_batch("train")
 
     # 调用 model(...) 会自动进入 GPTLanguageModel.forward(...)。
     x, attention_output = model(xb, yb)
 
-    print("device:", DEVICE)
+    print("device:", device)
     print("文本字符数:", len(text))
-    print("词表大小:", VOCAB_SIZE)
+    print("词表大小:", vocab_size)
     print("xb.shape:", xb.shape)
     print("yb.shape:", yb.shape)
     print("Embedding 后 x.shape:", x.shape)
