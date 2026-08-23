@@ -1,7 +1,7 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段已从四个 Block 走到 loss，并完成一个可运行的短训练循环。
-本项目明确跳过 Bigram 基线；后续才会加入 train/validation 评估。
+当前阶段已走通数据、模型、loss、短训练、评估与因果采样生成。
+本项目明确跳过 Bigram 基线，只实现课程中的最终字符级 GPT-like 模型。
 """
 
 from pathlib import Path
@@ -485,6 +485,35 @@ class GPTLanguageModel(nn.Module):
         # logits 始终保持 (B,T,V)，方便之后生成；loss 为标量或 None。
         return logits, loss
 
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens):
+        """在已有字符 ID 后逐个采样并追加新 ID。"""
+
+        # 生成一次只追加一个字符；循环多少次，就生成多少个新字符。
+        for _ in range(max_new_tokens):
+            # idx 会不断变长，但模型的位置表最多只有 block_size=32 行。
+            # 因此只把最近 32 个 ID 交给模型；更早 ID 保留在最终返回文本中。
+            idx_cond = idx[:, -block_size:]
+
+            # 生成没有标准答案 targets，所以 loss=None；这里只需要 logits。
+            logits, _ = self(idx_cond)  # (B,T,65)
+
+            # 每包只在最后位置预测“接下来一个字符”。
+            # : 保留所有 batch，-1 取最后位置，: 保留全部 65 个候选分数。
+            logits = logits[:, -1, :]  # (B,T,65) → (B,65)
+
+            # Softmax 沿 65 个候选字符把原始分数变成一排和为 1 的概率。
+            probabilities = F.softmax(logits, dim=-1)  # (B,65)
+
+            # multinomial 按概率抽取一个字符 ID；num_samples=1 得到 (B,1)。
+            # 这里使用抽样而不是 argmax，因此同一上下文可能生成不同后续。
+            idx_next = torch.multinomial(probabilities, num_samples=1)
+
+            # dim=1 是序列位置维；把新 ID 接到每一包已有序列的末尾。
+            idx = torch.cat((idx, idx_next), dim=1)
+
+        return idx
+
 
 # -----------------------------------------------------------------------------
 # 12. 评估：只测量 train/val 平均 loss，不更新参数
@@ -520,7 +549,7 @@ def estimate_loss(model):
 
 
 # -----------------------------------------------------------------------------
-# 13. 当前检查点：短训练循环 + 定期 train/val 评估
+# 13. 当前检查点：短训练、定期评估与训练后生成
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -576,4 +605,19 @@ if __name__ == "__main__":
     print("最后一轮 yb.shape:", yb.shape)
     print("最后一轮 logits.shape:", logits.shape)
 
-    # 当前停止线：训练与评估已接通，但还没有根据 logits 生成新字符。
+    # 训练结束后切换到评估模式，关闭训练专用行为。
+    model.eval()
+
+    # ID 0 是排序后词表中的第一个字符；这里把它当作生成起点。
+    # context.shape=(1,1)：一包文本，当前只有一个字符 ID。
+    context = torch.zeros((1, 1), dtype=torch.long, device=device)
+
+    # 当前只生成 100 个新字符，便于 CPU 快速演示；课程完成版生成 2000 个。
+    generated_ids = model.generate(context, max_new_tokens=100)
+    generated_text = decode(generated_ids[0].tolist())
+
+    print("生成 ID shape:", generated_ids.shape)
+    print("生成文本（短训练仅用于验证流程）:")
+    print(generated_text)
+
+    # 当前停止线：最终 GPT-like 模型的完整机制链已经跑通。

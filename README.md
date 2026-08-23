@@ -11,7 +11,7 @@
 
 ## 当前检查点
 
-当前已完成完整前向传播、交叉熵 loss、5 轮短训练和 train/validation 平均 loss 评估：
+当前已走通完整前向传播、交叉熵 loss、短训练、train/validation 评估与因果采样生成：
 
 ```text
 Tiny Shakespeare 原始文本
@@ -69,6 +69,12 @@ Tiny Shakespeare 原始文本
 → model.eval() + torch.no_grad()
 → 分别抽取多个 train/val batch，只计算 loss
 → 各自取平均后恢复 model.train()
+
+[因果采样生成]
+→ 只保留最近 block_size 个已有 ID
+→ 取最后位置的 65 个 logits
+→ Softmax → multinomial 抽取一个新 ID
+→ 沿序列维追加并重复
 ```
 
 `Pre-LayerNorm` 表示每个子模块先接收经过数值整理的输入；残差主路仍保留未经该子模块覆盖的旧 `x`。Attention 和 FeedForward 产生的都是 `(B,T,64)` 更新量，因此可以与旧 `x` 对应位置、对应维度逐项相加。第一条残差完成后的新 `x`，才会继续进入第二次 LayerNorm 和 FeedForward。
@@ -77,7 +83,7 @@ Tiny Shakespeare 原始文本
 
 代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 负责四头拼接与投影，`FeedForward` 只做逐位置 MLP，`Block` 负责两次 LayerNorm 和两条残差连接，`GPTLanguageModel` 负责连接 Embedding、四个 Block、`ln_f` 与 `lm_head`。
 
-此版本尚未加入生成。为了让普通 CPU 可以较快运行，当前使用 `max_iters=5`、`eval_interval=2`、`eval_iters=2`；课程完成版使用 5000 轮和更充分的评估配置。这是运行规模差异，不改变训练或评估机制。
+最终机制链已经完整。为了让普通 CPU 可以较快运行，当前使用 `max_iters=5`、`eval_interval=2`、`eval_iters=2`，训练后生成 100 个新字符；课程完成版使用 5000 轮、更充分的评估和 2000 个生成字符。这是运行规模差异，不改变模型机制。
 
 ## 快速开始
 
@@ -93,7 +99,7 @@ python prepare_data.py
 python train.py
 ```
 
-成功运行后会打印 5 轮训练 loss，并在第 0、2、4 轮更新前打印平均 train/val loss。每次平均目前只使用 2 个随机 batch，主要用于验证评估流程；短程数值不用于判断模型已经泛化。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+成功运行后会打印 5 轮训练 loss、第 0/2/4 轮更新前的平均 train/val loss，以及 100 个新字符。短训练只用于验证完整流程，生成内容大多仍会杂乱；若要得到像 Shakespeare 的文本，需要显著增加训练轮数。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
 
 ## 与主控笔记的对齐规则
 
@@ -115,8 +121,8 @@ python train.py
 9. 同序整理 logits/targets 的 shape 并计算交叉熵 loss（已完成）。
 10. 一次 `zero_grad→backward→AdamW step` 参数更新（已完成）。
 11. 每轮重新取 batch 的多轮训练循环（已完成）。
-12. `no_grad/eval` 下估计 train/validation 平均 loss（当前）。
-13. 因果采样生成字符文本。
+12. `no_grad/eval` 下估计 train/validation 平均 loss（已完成）。
+13. 因果采样生成字符文本（当前完成点）。
 
 ## 给教师查看的方式
 
