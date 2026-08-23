@@ -29,6 +29,7 @@ n_embd = 64
 
 # 最终模型有 4 个独立 head，所以每个 head 使用 64÷4=16 维。
 n_head = 4
+# // 是整数除法；这里要求 n_embd 能被 n_head 整除，才能无缺口地拼回 64 维。
 head_size = n_embd // n_head
 
 # 与笔记中的完成版一致；0.0 表示当前不实际丢弃任何连接。
@@ -65,14 +66,16 @@ text = DATA_PATH.read_text(encoding="utf-8")
 # 3. 建立字符词表与双向编号表
 # -----------------------------------------------------------------------------
 
-# chars：文本中出现过的不同字符，去重后按固定顺序排列。
+# set(text) 去掉重复字符；sorted(...) 再固定顺序，使每次运行的字符 ID 一致。
 chars = sorted(list(set(text)))
+# vocab_size 是候选字符类别数；Tiny Shakespeare 在这里得到 65。
 vocab_size = len(chars)
 
 # stoi：字符 → 整数 ID；itos：整数 ID → 字符。
 stoi = {}
 itos = {}
 
+# enumerate(chars) 每次同时给出“顺序编号 token_id”和“对应字符 character”。
 for token_id, character in enumerate(chars):
     stoi[character] = token_id
     itos[token_id] = character
@@ -107,9 +110,11 @@ def decode(token_ids):
 # -----------------------------------------------------------------------------
 
 # data 是一维 long 张量；每个元素是一个字符 ID，而不是 Embedding 向量。
+# nn.Embedding 要用整数 ID 查表，所以这里必须是 torch.long，不能是小数张量。
 data = torch.tensor(encode(text), dtype=torch.long)
 
-# 与笔记一致，n 是训练集与验证集的切分位置。
+# 与笔记一致，n 是训练集与验证集的切分位置。前 90% 用于参数更新，
+# 后 10% 只用于检查模型面对未参与更新的文本时表现怎样。
 n = int(0.9 * len(data))
 train_data = data[:n]
 val_data = data[n:]
@@ -127,7 +132,8 @@ def get_batch(split):
     else:
         source_data = val_data
 
-    # 随机产生 batch_size 个合法起点。
+    # 随机产生 batch_size 个合法起点。torch.randint 的上界不包含在结果中；
+    # 最大起点必须还留有 block_size+1 个字符，才能同时切出 x 和右移一格的 y。
     starts = torch.randint(
         len(source_data) - block_size,
         (batch_size,),
@@ -149,7 +155,7 @@ def get_batch(split):
         x_pieces.append(one_x)
         y_pieces.append(one_y)
 
-    # 16 条一维片段按行堆叠，得到二维 (B,T) 张量。
+    # 16 条一维片段按行堆叠：每条长度 T=32，共 B=16 条，得到 (B,T)。
     x = torch.stack(x_pieces)
     y = torch.stack(y_pieces)
 
@@ -176,10 +182,11 @@ class TokenPositionEmbedding(nn.Module):
         # 内部初始化。这样两张 Embedding 表才会被登记为可训练层。
         super().__init__()
 
-        # W_E：(65,64)。每个字符 ID 查出一个 64 维 Token 向量。
+        # W_E：(65,64)。nn.Embedding 是可训练查表：
+        # idx[b,t]=56 就取第 56 行，而不是把整数 56 当作连续数值参加乘法。
         self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
 
-        # W_P：(32,64)。每个位置编号查出一个 64 维 Position 向量。
+        # W_P：(32,64)。位置 0...31 各有一行可训练的位置向量。
         self.position_embedding_table = nn.Embedding(block_size, n_embd)
 
     def forward(self, idx):
@@ -197,11 +204,12 @@ class TokenPositionEmbedding(nn.Module):
         # 与笔记一致：tok_emb 是字符 ID 查 W_E 后得到的 Token 向量。
         tok_emb = self.token_embedding_table(idx)  # (B,T) → (B,T,64)
 
-        # pos_emb 是位置编号 0,1,...,T-1 查 W_P 后得到的位置向量。
+        # arange(T) 生成 [0,1,...,T-1]；所有 batch 共用同一套位置编号。
         position_ids = torch.arange(T, device=idx.device)
         pos_emb = self.position_embedding_table(position_ids)  # (T,64)
 
-        # PyTorch 把 (T,64) 的位置向量应用到每个 batch。
+        # 相加时，PyTorch 把同一张 pos_emb:(T,64) 应用于 B 包文本；
+        # 每个位置最终同时带有“是什么字符”和“位于哪里”两类信息。
         x = tok_emb + pos_emb  # (B,T,64)
 
         return x
@@ -218,14 +226,15 @@ class Head(nn.Module):
         # 先初始化 nn.Module，使 Q/K/V 被登记为可训练层。
         super().__init__()
 
-        # 三个可训练线性层都读取 64 维 x，但各自产生一张 16 维卡片。
+        # 三个线性层都对每个 x[b,t,:] 使用同一套参数，分别做 64 → 16。
+        # 每层权重 shape 都是 (16,64)；bias=False 表示这里不额外加偏置。
         # Query/Key 决定“读取谁”，Value 提供“实际取回什么”。
         self.key = nn.Linear(n_embd, head_size, bias=False)
         self.query = nn.Linear(n_embd, head_size, bias=False)
         self.value = nn.Linear(n_embd, head_size, bias=False)
 
-        # tril 是固定的因果许可表，不参与训练。register_buffer 会让它随
-        # 模型一起移动到 CPU/GPU，但不会把它登记成可训练参数。
+        # torch.tril 只保留下三角（当前位置及其左侧），得到因果许可表。
+        # register_buffer 让 tril 随模型移动到 CPU/GPU，但不把它当作可训练参数。
         self.register_buffer(
             "tril",
             torch.tril(torch.ones(block_size, block_size)),
@@ -245,21 +254,26 @@ class Head(nn.Module):
         k = self.key(x)  # (B,T,64) → (B,T,16)
         q = self.query(x)  # (B,T,64) → (B,T,16)
 
-        # transpose(-2,-1) 交换 K 的最后两维，一次算出所有 Q·K 分数。
+        # transpose(-2,-1) 把 k 从 (B,T,16) 变成 (B,16,T)，
+        # 于是一次矩阵乘法就能比较每个 Query 位置与每个 Key 位置。
         # (B,T,16) @ (B,16,T) → (B,T,T)
+        # k.shape[-1]=16 是 Q/K 内部维度；乘 16**-0.5 等于除以 sqrt(16)，
+        # 用来避免点积随维度增大而过大。它不改变 wei 的 shape。
         wei = q @ k.transpose(-2, -1) * k.shape[-1] ** -0.5
 
-        # 每一行只能读取当前位置及其左侧；未来格先写成 -∞。
+        # tril[:T,:T] 截取当前实际长度的许可表；其中为 0 的未来格写成 -∞。
         wei = wei.masked_fill(
             self.tril[:T, :T] == 0,
             float("-inf"),
         )
 
-        # dim=-1：每个 Query 位置单独沿所有 Key 位置分配读取比例。
+        # dim=-1：每个 Query 位置沿所有 Key 位置分配读取比例。
+        # Softmax 后，每行允许位置的权重和为 1；-∞ 对应的未来权重变成 0。
         wei = F.softmax(wei, dim=-1)
         wei = self.dropout(wei)
 
-        # 确定“读取谁”的比例后，再生成并汇总 Value。
+        # 确定“读取谁”的比例后，再生成 Value。wei @ v 表示：
+        # 对每个 Query 位置，把允许读取的 Value 按 wei 中的比例加权求和。
         v = self.value(x)  # (B,T,64) → (B,T,16)
         # (B,T,T) @ (B,T,16) → (B,T,16)
         out = wei @ v
@@ -277,19 +291,23 @@ class MultiHeadAttention(nn.Module):
     def __init__(self, num_heads, head_size):
         super().__init__()
 
-        # ModuleList 会创建并登记四个参数互不相同的 Head。
-        # 这不是让同一个 Head 重复计算四次。
+        # 列表推导式会调用 Head(head_size) 四次，因此得到四套独立 Q/K/V 参数；
+        # _ 只表示这里不需要使用第几次循环的编号。
+        # ModuleList 再让 PyTorch 正确登记这四个子模块及其全部参数。
         self.heads = nn.ModuleList(
             [Head(head_size) for _ in range(num_heads)]
         )
 
-        # 四份 16 维结果拼成 64 维后，再在 Attention 内部重新混合。
+        # self.proj 是 Attention 内部的输出投影 W_O：(64,64)，负责混合四个头。
+        # 它不是最终 lm_head；lm_head 以后负责把 64 维变成 65 个字符 logits。
         self.proj = nn.Linear(n_embd, n_embd)
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, x):
         # 每个 h(x) 都是 (B,T,16)；dim=-1 只拼接最后的向量维度。
+        # B 与 T 不变，16+16+16+16=64。
         out = torch.cat([h(x) for h in self.heads], dim=-1)  # (B,T,64)
+        # 输出投影把四块结果重新混合；dropout=0.0 时数值不会被丢弃。
         out = self.dropout(self.proj(out))  # (B,T,64)
         return out
 
@@ -340,7 +358,7 @@ class GPTLanguageModel(nn.Module):
     """当前路线：idx → Embedding → 四头 Attention → FeedForward。"""
 
     def __init__(self):
-        # 先初始化 nn.Module，使下面两个子模块被 PyTorch 正确登记。
+        # 先初始化 nn.Module，使下面三个子模块被 PyTorch 正确登记。
         super().__init__()
 
         # Embedding 和 Attention 各自封装、各负其责。
@@ -354,6 +372,9 @@ class GPTLanguageModel(nn.Module):
 
     def forward(self, idx, targets=None):
         """串联已分开的模块；暂时返回中间结果以便学习检查。"""
+
+        # idx 是模型输入的字符 ID，shape 为 (B,T)。targets 默认是 None，
+        # 表示调用者可以暂时不提供答案；以后计算 loss 时才会使用 targets。
 
         # 第一部分：只做 Embedding，得到每个位置的 64 维初始表示。
         x = self.embedding(idx)  # (B,T) → (B,T,64)
