@@ -11,7 +11,7 @@
 
 ## 当前检查点
 
-当前已完成四个独立 Transformer Block、最终 `ln_f` 和输出 `lm_head`：
+当前已完成四个独立 Transformer Block、最终 `ln_f`、输出 `lm_head` 和交叉熵 loss：
 
 ```text
 Tiny Shakespeare 原始文本
@@ -49,6 +49,11 @@ Tiny Shakespeare 原始文本
 [lm_head：为每个位置的下一字符候选打分]
 → Linear: (B,T,64) → (B,T,65)
 → logits[b,t,:]：位置 (b,t) 对 65 个候选字符的原始分数
+
+[训练分支：把每个位置看作一道 65 分类题]
+→ logits_for_loss: (B,T,65) → (B*T,65) = (512,65)
+→ targets_for_loss: (B,T) → (B*T) = (512,)
+→ cross_entropy → loss：一个标量
 ```
 
 `Pre-LayerNorm` 表示每个子模块先接收经过数值整理的输入；残差主路仍保留未经该子模块覆盖的旧 `x`。Attention 和 FeedForward 产生的都是 `(B,T,64)` 更新量，因此可以与旧 `x` 对应位置、对应维度逐项相加。第一条残差完成后的新 `x`，才会继续进入第二次 LayerNorm 和 FeedForward。
@@ -57,7 +62,7 @@ Tiny Shakespeare 原始文本
 
 代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 负责四头拼接与投影，`FeedForward` 只做逐位置 MLP，`Block` 负责两次 LayerNorm 和两条残差连接，`GPTLanguageModel` 负责连接 Embedding、四个 Block、`ln_f` 与 `lm_head`。
 
-此版本尚未加入 loss 或训练循环。这是刻意保留的可运行检查点：`logits` 只是原始分数，不是概率；`targets` 已进入 `forward` 接口，但下一阶段才用它指出每个位置的正确字符。
+此版本尚未加入反向传播、优化器或训练循环。这是刻意保留的可运行检查点：有 `targets` 时计算标量 loss；没有 `targets` 时返回 `loss=None`，为之后的生成分支保留接口。
 
 ## 快速开始
 
@@ -73,12 +78,12 @@ python prepare_data.py
 python train.py
 ```
 
-成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、各向量检查点的 `(16,32,64)`，以及 `logits:(16,32,65)`。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+成功运行后会打印 `xb/yb:(16,32)`、`logits:(16,32,65)`、题目数 `B*T=512`，以及 0 维标量 `loss`。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
 
 ## 与主控笔记的对齐规则
 
 - 代码以当前主控笔记为学习入口，核心变量、运算顺序和 shape 表达保持一致，例如 `B,T = idx.shape`、`B,T,C = x.shape`、`tok_emb/pos_emb` 与 `k/q/wei/v/out`。
-- 为了让初学阶段可以逐行解释，代码会保留少量教学展开，例如普通循环版 `encode/decode/get_batch`、显式的 `position_ids`，以及相互分开的 Embedding 与 Attention 模块。
+- 为了让初学阶段可以逐行解释，代码会保留少量教学展开，例如普通循环版 `encode/decode/get_batch`、显式的 `position_ids`、相互分开的 Embedding 与 Attention 模块，以及不覆盖原三维 `logits` 的 `logits_for_loss`。
 - 数据下载和缺失文件提示属于可复现工程所需的补充，不改变课程模型机制。
 - 如果笔记与课程最终源码发生冲突，先明确记录冲突并核实机制，再同步修正笔记与代码，不让两边暗中分叉。
 
@@ -91,9 +96,9 @@ python train.py
 5. `FeedForward`：逐位置完成 `64→256→ReLU→64`（已完成）。
 6. 一个 Pre-LayerNorm `Block`：Attention/MLP 各有一条残差支路（已完成）。
 7. 四个独立 Block 前后接力，再经过最终 `ln_f`（已完成）。
-8. `lm_head`：逐位置完成 `64→65`，得到原始 logits（当前）。
-9. 整理 logits/targets 的 shape 并计算交叉熵 loss（下一步）。
-10. AdamW 训练、train/validation 评估和因果采样生成。
+8. `lm_head`：逐位置完成 `64→65`，得到原始 logits（已完成）。
+9. 同序整理 logits/targets 的 shape 并计算交叉熵 loss（当前）。
+10. AdamW 训练、train/validation 评估和因果采样生成（下一步）。
 
 ## 给教师查看的方式
 

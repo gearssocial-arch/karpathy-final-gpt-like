@@ -1,7 +1,7 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段已完成四个 Block，并用 lm_head 把每个位置变成 65 个字符 logits。
-本项目明确跳过 Bigram 基线；后续才会用 targets 计算交叉熵 loss。
+当前阶段已从四个 Block 走到 logits，并能用 targets 计算交叉熵 loss。
+本项目明确跳过 Bigram 基线；后续才会加入 AdamW 优化器与训练循环。
 """
 
 from pathlib import Path
@@ -447,13 +447,35 @@ class GPTLanguageModel(nn.Module):
         # 每个位置得到 65 个原始候选分数；这些 logits 还不是概率。
         logits = self.lm_head(final_output)  # (B,T,64) → (B,T,65)
 
-        # targets 当前仍不参与计算；下一阶段才用它指出每个位置的正确字符。
-        # 暂时返回四个检查点，方便逐段确认 shape。
-        return x, blocks_output, final_output, logits
+        if targets is None:
+            # 生成时没有标准答案，所以只返回 logits，不计算 loss。
+            loss = None
+        else:
+            # logits 的最后一维是 V=65 个候选字符，不再是内部向量维度 E=64。
+            B, T, V = logits.shape
+
+            # 交叉熵把每个 (b,t) 位置看作一道独立的 65 分类题。
+            # view 只按原顺序排队，不重新计算或打乱任何位置：
+            # (B,T,V)=(16,32,65) → (B*T,V)=(512,65)。
+            # 课程源码复用 logits 这个名字；这里另起 logits_for_loss，
+            # 让模型最终返回的 logits 始终保持易检查的三维 (B,T,V)。
+            logits_for_loss = logits.view(B * T, V)
+
+            # targets[b,t] 是同一道题的正确字符 ID。
+            # 按与 logits 完全相同的 (b,t) 顺序排成 512 个答案 ID。
+            targets_for_loss = targets.view(B * T)
+
+            # cross_entropy 直接接收原始 logits 和正确类别 ID；不需要提前
+            # 手写 Softmax，也不需要把 ID 展开成 65 维 one-hot。
+            # 默认对 B*T 道题的误差取平均，得到一个 0 维标量张量 loss。
+            loss = F.cross_entropy(logits_for_loss, targets_for_loss)
+
+        # logits 始终保持 (B,T,V)，方便之后生成；loss 为标量或 None。
+        return logits, loss
 
 
 # -----------------------------------------------------------------------------
-# 12. 当前检查点：确认最终 64 维向量怎样变成 65 个 logits
+# 12. 当前检查点：确认 512 道预测题怎样得到一个 loss
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -464,19 +486,19 @@ if __name__ == "__main__":
     xb, yb = get_batch("train")
 
     # 调用 model(...) 会自动进入 GPTLanguageModel.forward(...)。
-    x, blocks_output, final_output, logits = model(xb, yb)
+    logits, loss = model(xb, yb)
 
     print("device:", device)
     print("文本字符数:", len(text))
     print("词表大小:", vocab_size)
     print("xb.shape:", xb.shape)
     print("yb.shape:", yb.shape)
-    print("Embedding 后 x.shape:", x.shape)
-    print("四个 Block 后的输出 shape:", blocks_output.shape)
-    print("最终 ln_f 后的输出 shape:", final_output.shape)
     print("lm_head 后 logits.shape:", logits.shape)
     print("第 0 包第 0 个位置的 logits 数量:", logits[0, 0].numel())
+    print("计算 loss 时的题目数 B*T:", xb.shape[0] * xb.shape[1])
+    print("loss.shape:", loss.shape)
+    print("loss:", loss.item())
     print("第 0 包 xb 的前 8 个 ID:", xb[0, :8].tolist())
     print("第 0 包 yb 的前 8 个 ID:", yb[0, :8].tolist())
 
-    # 当前停止线：已得到 logits，但它们尚未与 yb 比较，也还没有 loss 或优化器。
+    # 当前停止线：已得到标量 loss，但还没有 backward、优化器或训练循环。
