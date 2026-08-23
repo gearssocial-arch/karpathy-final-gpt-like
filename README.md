@@ -11,7 +11,7 @@
 
 ## 当前检查点
 
-当前已实现数据准备、两张 Embedding 表和四头因果 Attention：
+当前已分开实现数据准备、两张 Embedding 表、四头因果 Attention 和 FeedForward：
 
 ```text
 Tiny Shakespeare 原始文本
@@ -32,11 +32,16 @@ Tiny Shakespeare 原始文本
 → wei @ v: (B,T,16)
 → 四个独立 Head 沿最后一维拼接: (B,T,64)
 → Attention 输出投影: (B,T,64) → (B,T,64)
+
+[FeedForward 模块：只加工每个位置内部的向量]
+→ Linear: (B,T,64) → (B,T,256)
+→ ReLU: (B,T,256) → (B,T,256)
+→ Linear + Dropout: (B,T,256) → (B,T,64)
 ```
 
-代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 只负责创建四个独立 Head、拼接并投影，`GPTLanguageModel` 只负责按顺序连接模块。
+代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 只负责创建四个独立 Head、拼接并投影，`FeedForward` 只做逐位置 MLP，`GPTLanguageModel` 只负责按顺序连接模块。
 
-此版本尚未加入 MLP、Block、loss 或训练循环。这是刻意保留的可运行检查点；`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。
+此版本尚未加入残差连接、LayerNorm、Block、loss 或训练循环。这是刻意保留的可运行检查点；下一阶段组成 Block 时，才会把 Attention 和 FeedForward 按最终架构正确地放进两条残差支路。`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。
 
 ## 快速开始
 
@@ -52,7 +57,7 @@ python prepare_data.py
 python train.py
 ```
 
-成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、`x:(16,32,64)`、多头输出 `(16,32,64)`，以及部分 token ID。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、Embedding、多头 Attention 与 FeedForward 的输出 shape，以及部分 token ID；三个模块的最终输出都是 `(16,32,64)`。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
 
 ## 与主控笔记的对齐规则
 
@@ -66,10 +71,11 @@ python train.py
 1. 读取文本、分词和构造 `(B,T)` 训练批次（已完成）。
 2. Token Embedding + Position Embedding，得到 `(B,T,64)`（已完成）。
 3. 单个因果 `Head`，得到 `(B,T,16)`（已完成）。
-4. `MultiHeadAttention`：四个独立 Head 拼接、投影回 `(B,T,64)`（当前）。
-5. `FeedForward`、残差连接、LayerNorm 与 `Block`（下一步）。
-6. `lm_head`、交叉熵 loss、AdamW 训练和 train/validation 评估。
-7. 因果采样生成字符文本。
+4. `MultiHeadAttention`：四个独立 Head 拼接、投影回 `(B,T,64)`（已完成）。
+5. `FeedForward`：逐位置完成 `64→256→ReLU→64`（当前）。
+6. 残差连接、LayerNorm 与 `Block`（下一步）。
+7. `lm_head`、交叉熵 loss、AdamW 训练和 train/validation 评估。
+8. 因果采样生成字符文本。
 
 ## 给教师查看的方式
 
