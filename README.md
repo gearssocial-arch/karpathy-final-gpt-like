@@ -11,7 +11,7 @@
 
 ## 当前检查点
 
-当前已分开实现数据准备、两张 Embedding 表、四头因果 Attention 和 FeedForward：
+当前已把两张 Embedding 表、四头因果 Attention 和 FeedForward 装入一个 Transformer Block：
 
 ```text
 Tiny Shakespeare 原始文本
@@ -37,13 +37,19 @@ Tiny Shakespeare 原始文本
 → Linear: (B,T,64) → (B,T,256)
 → ReLU: (B,T,256) → (B,T,256)
 → Linear + Dropout: (B,T,256) → (B,T,64)
+
+[Block：把两个模块放进 Pre-LayerNorm 残差结构]
+→ x + Attention(LayerNorm(x)): (B,T,64)
+→ x + FeedForward(LayerNorm(x)): (B,T,64)
 ```
+
+`Pre-LayerNorm` 表示每个子模块先接收经过数值整理的输入；残差主路仍保留未经该子模块覆盖的旧 `x`。Attention 和 FeedForward 产生的都是 `(B,T,64)` 更新量，因此可以与旧 `x` 对应位置、对应维度逐项相加。第一条残差完成后的新 `x`，才会继续进入第二次 LayerNorm 和 FeedForward。
 
 这里的 `4 * n_embd = 256` 表示 MLP 特意扩大的中间工作空间，与前面的“四个 Attention head”不是一回事。第一层的 `W_up:(256,64)` 为每个位置产生 256 个中间分数；ReLU 提供非线性；第二层的 `W_down:(64,256)` 再把这些响应组合成一张 64 维更新向量。两层 `Linear` 都只处理最后一维，因此不会让不同位置在 MLP 内互相读取。
 
-代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 只负责创建四个独立 Head、拼接并投影，`FeedForward` 只做逐位置 MLP，`GPTLanguageModel` 只负责按顺序连接模块。
+代码也按这个边界拆分：`TokenPositionEmbedding` 只处理 Embedding，`Head` 只处理单头 Attention，`MultiHeadAttention` 负责四头拼接与投影，`FeedForward` 只做逐位置 MLP，`Block` 负责两次 LayerNorm 和两条残差连接，`GPTLanguageModel` 只连接 Embedding 与 Block。
 
-此版本尚未加入残差连接、LayerNorm、Block、loss 或训练循环。这是刻意保留的可运行检查点；下一阶段组成 Block 时，才会把 Attention 和 FeedForward 按最终架构正确地放进两条残差支路。`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。
+此版本尚未堆叠四个独立 Block，也未加入最终 `ln_f`、`lm_head`、loss 或训练循环。这是刻意保留的可运行检查点；`targets` 已进入 `forward` 接口，但要到计算 loss 时才会使用。
 
 ## 快速开始
 
@@ -59,7 +65,7 @@ python prepare_data.py
 python train.py
 ```
 
-成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、Embedding、多头 Attention 与 FeedForward 的输出 shape，以及部分 token ID；三个模块的最终输出都是 `(16,32,64)`。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
+成功运行后会打印计算设备、词表大小、`xb/yb:(16,32)`、Embedding 输出和一个 Block 的输出 shape，以及部分 token ID；Block 前后都是 `(16,32,64)`。数据集由 `prepare_data.py` 从 Karpathy 课程使用的公开 Tiny Shakespeare 源下载到 `data/input.txt`；该本地副本不提交到 Git。
 
 ## 与主控笔记的对齐规则
 
@@ -74,10 +80,11 @@ python train.py
 2. Token Embedding + Position Embedding，得到 `(B,T,64)`（已完成）。
 3. 单个因果 `Head`，得到 `(B,T,16)`（已完成）。
 4. `MultiHeadAttention`：四个独立 Head 拼接、投影回 `(B,T,64)`（已完成）。
-5. `FeedForward`：逐位置完成 `64→256→ReLU→64`（当前）。
-6. 残差连接、LayerNorm 与 `Block`（下一步）。
-7. `lm_head`、交叉熵 loss、AdamW 训练和 train/validation 评估。
-8. 因果采样生成字符文本。
+5. `FeedForward`：逐位置完成 `64→256→ReLU→64`（已完成）。
+6. 一个 Pre-LayerNorm `Block`：Attention/MLP 各有一条残差支路（当前）。
+7. 四个独立 Block 与最终 `ln_f`（下一步）。
+8. `lm_head`、交叉熵 loss、AdamW 训练和 train/validation 评估。
+9. 因果采样生成字符文本。
 
 ## 给教师查看的方式
 

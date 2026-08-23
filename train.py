@@ -1,7 +1,7 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段已经分开实现 Embedding、四头因果 Attention 和 FeedForward。
-本项目明确跳过 Bigram 基线；后续会用残差连接和 LayerNorm 组成 Block。
+当前阶段已经把 Embedding、四头因果 Attention 和 FeedForward 装入一个 Block。
+本项目明确跳过 Bigram 基线；后续会把四个独立 Block 顺序堆叠起来。
 """
 
 from pathlib import Path
@@ -351,24 +351,64 @@ class FeedForward(nn.Module):
 
 
 # -----------------------------------------------------------------------------
-# 10. 最终 GPT-like 模型：按顺序连接三个独立模块
+# 10. Block：Pre-LayerNorm + Attention/MLP 两条残差支路
+# -----------------------------------------------------------------------------
+
+class Block(nn.Module):
+    """一个 Transformer Block：(B,T,64) → (B,T,64)。"""
+
+    def __init__(self, n_embd, n_head):
+        super().__init__()
+
+        # 每个 Block 内部都有自己的一套四头 Attention 和 FeedForward 参数。
+        head_size = n_embd // n_head
+        self.sa = MultiHeadAttention(n_head, head_size)
+        self.ffwd = FeedForward(n_embd)
+
+        # LayerNorm 对每个 x[b,t,:] 内部的 64 个数计算均值与方差，先把
+        # 数值尺度整理稳定，再用可训练的 64 个缩放参数和 64 个平移参数调整。
+        # 它不混合不同位置，输入输出 shape 都是 (B,T,64)。
+        # ln1 服务于 Attention，ln2 服务于 FeedForward；完成版让它们各自学习，
+        # 如果共用同一个 LayerNorm 对象，就会改变这套模型的参数结构。
+        self.ln1 = nn.LayerNorm(n_embd)
+        self.ln2 = nn.LayerNorm(n_embd)
+
+    def forward(self, x):
+        # 这是 Pre-LayerNorm：LayerNorm 位于子模块之前。
+        # 整理后的副本进入 Attention；左侧残差主路仍保留进入本 Block 的原 x。
+        normalized_for_attention = self.ln1(x)  # (B,T,64)
+        attention_update = self.sa(normalized_for_attention)  # (B,T,64)
+
+        # 残差相加不是覆盖旧 x，而是“旧表示 + Attention 更新建议”。
+        # 两边 shape 都是 (B,T,64)，所以按对应位置、对应维度逐项相加。
+        x = x + attention_update  # Attention 残差后的新主向量
+
+        # 这里的 x 已经是上一行更新后的结果；ln2 整理的是这张新主向量。
+        # LayerNorm 只为 MLP 准备输入，左侧残差主路仍保留进入 MLP 前的 x。
+        normalized_for_mlp = self.ln2(x)  # (B,T,64)
+        mlp_update = self.ffwd(normalized_for_mlp)  # (B,T,64)
+
+        # 第二条残差同样保留进入 MLP 前的 x，再加上 MLP 的更新建议。
+        x = x + mlp_update  # (B,T,64)
+        return x
+
+
+# -----------------------------------------------------------------------------
+# 11. 最终 GPT-like 模型：Embedding 后进入一个 Block
 # -----------------------------------------------------------------------------
 
 class GPTLanguageModel(nn.Module):
-    """当前路线：idx → Embedding → 四头 Attention → FeedForward。"""
+    """当前路线：idx → Embedding → 一个 Transformer Block。"""
 
     def __init__(self):
-        # 先初始化 nn.Module，使下面三个子模块被 PyTorch 正确登记。
+        # 先初始化 nn.Module，使下面两个子模块被 PyTorch 正确登记。
         super().__init__()
 
-        # Embedding 和 Attention 各自封装、各负其责。
+        # Embedding 只建立每个位置最初的 64 维表示。
         self.embedding = TokenPositionEmbedding()
 
-        # 四个独立 Head 各输出 16 维，拼接并投影后回到 64 维。
-        self.attention = MultiHeadAttention(n_head, head_size)
-
-        # FeedForward 不读取其他位置，只加工当前位置内部的 64 个数。
-        self.feed_forward = FeedForward(n_embd)
+        # Block 内部再依次完成 ln1→Attention→残差→ln2→FeedForward→残差。
+        self.block = Block(n_embd, n_head)
 
     def forward(self, idx, targets=None):
         """串联已分开的模块；暂时返回中间结果以便学习检查。"""
@@ -379,19 +419,16 @@ class GPTLanguageModel(nn.Module):
         # 第一部分：只做 Embedding，得到每个位置的 64 维初始表示。
         x = self.embedding(idx)  # (B,T) → (B,T,64)
 
-        # 第二部分：只做四头 Attention，让位置用四套参数读取前文。
-        attention_output = self.attention(x)
+        # 第二部分：进入一个完整 Block；Block 前后 shape 都是 (B,T,64)。
+        block_output = self.block(x)
 
-        # 第三部分：逐位置做 64 → 256 → ReLU → 64。
-        # 下一阶段组成 Block 时，会在 Attention 和 MLP 两处补上残差与 LayerNorm。
-        mlp_output = self.feed_forward(attention_output)
-
-        # targets 当前不参与这三个模块；加入 loss 时才会使用。
-        return x, attention_output, mlp_output
+        # targets 当前不参与 Embedding 或 Block；加入 loss 时才会使用。
+        # 同时返回 Block 前后的结果，方便确认残差结构没有改变 shape。
+        return x, block_output
 
 
 # -----------------------------------------------------------------------------
-# 11. 当前检查点：分别确认三个模块的输出
+# 12. 当前检查点：确认 Embedding 与一个 Block 的输出
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -402,7 +439,7 @@ if __name__ == "__main__":
     xb, yb = get_batch("train")
 
     # 调用 model(...) 会自动进入 GPTLanguageModel.forward(...)。
-    x, attention_output, mlp_output = model(xb, yb)
+    x, block_output = model(xb, yb)
 
     print("device:", device)
     print("文本字符数:", len(text))
@@ -410,9 +447,8 @@ if __name__ == "__main__":
     print("xb.shape:", xb.shape)
     print("yb.shape:", yb.shape)
     print("Embedding 后 x.shape:", x.shape)
-    print("多头 Attention 输出 shape:", attention_output.shape)
-    print("FeedForward 输出 shape:", mlp_output.shape)
+    print("一个 Block 后的输出 shape:", block_output.shape)
     print("第 0 包 xb 的前 8 个 ID:", xb[0, :8].tolist())
     print("第 0 包 yb 的前 8 个 ID:", yb[0, :8].tolist())
 
-    # 当前停止线：三个模块已分开，还没有残差、LayerNorm、Block、loss 或优化器。
+    # 当前停止线：已完成一个 Block，还没有堆叠四个 Block、lm_head、loss 或优化器。
