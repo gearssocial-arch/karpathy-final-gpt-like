@@ -1,7 +1,7 @@
 """Karpathy 最终字符级 GPT-like 模型：逐步搭建版。
 
-当前阶段已经把 Embedding、四头因果 Attention 和 FeedForward 装入一个 Block。
-本项目明确跳过 Bigram 基线；后续会把四个独立 Block 顺序堆叠起来。
+当前阶段已经把 Embedding、四头因果 Attention 和 FeedForward 装入四个 Block。
+本项目明确跳过 Bigram 基线；后续会加入 lm_head，把 64 维变成字符 logits。
 """
 
 from pathlib import Path
@@ -31,6 +31,10 @@ n_embd = 64
 n_head = 4
 # // 是整数除法；这里要求 n_embd 能被 n_head 整除，才能无缺口地拼回 64 维。
 head_size = n_embd // n_head
+
+# 从前到后堆叠 4 个参数互不相同的 Block。
+# n_layer=4 与 n_head=4 只是碰巧同为 4：前者是深度，后者是每层的并行头数。
+n_layer = 4
 
 # 与笔记中的完成版一致；0.0 表示当前不实际丢弃任何连接。
 dropout = 0.0
@@ -394,11 +398,11 @@ class Block(nn.Module):
 
 
 # -----------------------------------------------------------------------------
-# 11. 最终 GPT-like 模型：Embedding 后进入一个 Block
+# 11. 最终 GPT-like 模型：Embedding 后依次经过四个 Block 与 ln_f
 # -----------------------------------------------------------------------------
 
 class GPTLanguageModel(nn.Module):
-    """当前路线：idx → Embedding → 一个 Transformer Block。"""
+    """当前路线：idx → Embedding → 四个 Block → 最终 LayerNorm。"""
 
     def __init__(self):
         # 先初始化 nn.Module，使下面两个子模块被 PyTorch 正确登记。
@@ -407,8 +411,16 @@ class GPTLanguageModel(nn.Module):
         # Embedding 只建立每个位置最初的 64 维表示。
         self.embedding = TokenPositionEmbedding()
 
-        # Block 内部再依次完成 ln1→Attention→残差→ln2→FeedForward→残差。
-        self.block = Block(n_embd, n_head)
+        # 列表推导式会调用 Block(...) 四次，因此创建的是四套独立参数。
+        # * 把这四个 Block 从列表中拆开，交给 nn.Sequential 顺序连接。
+        # Sequential 会把 Block 1 的输出交给 Block 2，不是让四个 Block 并行。
+        self.blocks = nn.Sequential(
+            *[Block(n_embd, n_head=n_head) for _ in range(n_layer)]
+        )
+
+        # ln_f 是 final LayerNorm：四个 Block 全部结束后做最后一次数值整理。
+        # 它不是第五个 Block，也不包含 Attention、FeedForward 或残差相加。
+        self.ln_f = nn.LayerNorm(n_embd)
 
     def forward(self, idx, targets=None):
         """串联已分开的模块；暂时返回中间结果以便学习检查。"""
@@ -419,16 +431,19 @@ class GPTLanguageModel(nn.Module):
         # 第一部分：只做 Embedding，得到每个位置的 64 维初始表示。
         x = self.embedding(idx)  # (B,T) → (B,T,64)
 
-        # 第二部分：进入一个完整 Block；Block 前后 shape 都是 (B,T,64)。
-        block_output = self.block(x)
+        # 四个 Block 前后接力；每个 Block 都保持 (B,T,64)，所以可以连续传递。
+        blocks_output = self.blocks(x)
 
-        # targets 当前不参与 Embedding 或 Block；加入 loss 时才会使用。
-        # 同时返回 Block 前后的结果，方便确认残差结构没有改变 shape。
-        return x, block_output
+        # 最终 LayerNorm 仍只整理每个位置内部的 64 个数，shape 不变。
+        final_output = self.ln_f(blocks_output)
+
+        # targets 当前不参与这些模块；加入 loss 时才会使用。
+        # 返回三个检查点，方便区分 Embedding、Block 堆叠与最终 ln_f。
+        return x, blocks_output, final_output
 
 
 # -----------------------------------------------------------------------------
-# 12. 当前检查点：确认 Embedding 与一个 Block 的输出
+# 12. 当前检查点：确认四个 Block 与最终 ln_f 的输出
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
@@ -439,7 +454,7 @@ if __name__ == "__main__":
     xb, yb = get_batch("train")
 
     # 调用 model(...) 会自动进入 GPTLanguageModel.forward(...)。
-    x, block_output = model(xb, yb)
+    x, blocks_output, final_output = model(xb, yb)
 
     print("device:", device)
     print("文本字符数:", len(text))
@@ -447,8 +462,9 @@ if __name__ == "__main__":
     print("xb.shape:", xb.shape)
     print("yb.shape:", yb.shape)
     print("Embedding 后 x.shape:", x.shape)
-    print("一个 Block 后的输出 shape:", block_output.shape)
+    print("四个 Block 后的输出 shape:", blocks_output.shape)
+    print("最终 ln_f 后的输出 shape:", final_output.shape)
     print("第 0 包 xb 的前 8 个 ID:", xb[0, :8].tolist())
     print("第 0 包 yb 的前 8 个 ID:", yb[0, :8].tolist())
 
-    # 当前停止线：已完成一个 Block，还没有堆叠四个 Block、lm_head、loss 或优化器。
+    # 当前停止线：Transformer 主体已完成，还没有 lm_head、loss 或优化器。
